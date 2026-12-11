@@ -1,0 +1,7 @@
+# dsh-kg cordis patch — 考公备考整合插件（本地自维护版）
+# 基于 dsh-kaogong 1.37.0 + 本地补丁（计划页交互 / 周期周计划 / 50题保温 / 计时判0 / 估分卡 / 固定做题顺序）。
+# Host 插件 (dist/host/index.js): 启动本地服务 + 注册 AI 工具
+# Client 插件 (dist/client/client.js): 在 DSH Web GUI 注册「考公学习」会话视图
+- insert:
+    - id: kg
+      name: dsh-kg

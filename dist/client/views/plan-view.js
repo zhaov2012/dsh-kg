@@ -1,0 +1,491 @@
+/**
+ * client/views/plan-view.tsx — cycle-46 幽灵视图补齐（用户确认项①）
+ *
+ * manifest 声明了 plan/search/method 三个视图、服务端端点全部存活
+ * （/api/plan + /api/plan/schedule · /api/search · /api/method + /api/methods），
+ * 但无路由无页面——「声明漂移第四形态」。本文件补齐三个轻量页面：
+ *   · NativePlanView  学习计划：30 天静态日历 + 智能排程侧重（cycle-30b 域首获页面）
+ *   · NativeSearchView 知识检索：sakib/kaogong-skill 全文搜索（DFS 限深 3）
+ *   · NativeMethodView 方法参考：kaogong-skill 十主题参考文档
+ *
+ * 组件规范（cycle-24/C44）：自治 fetch · 早退在全部 hooks 后 · KgLoad/KgErr/KgEmpty 三态基建 ·
+ * Props 类型化 · 全中文注释 · R9 零直调。
+ */
+import { React, Card, KV_TAG, KgLoad, KgErr, KgEmpty, Bar } from '../ui-kit.js';
+import { useApiMany } from '../hooks/index.js';
+/** 阶段配色（phase 序号 → 色板；确定性无随机） */
+function planPhaseColor(i) {
+    const palette = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b'];
+    return palette[i % palette.length];
+}
+/** 画像侧重卡片字段兼容：服务端可能给 focus[] 或 modules[]，正确率可能是 0..1 数字或 '45%' 字符串 */
+function profileRateText(f) {
+    const r = f.primaryRate != null ? f.primaryRate : f.rate;
+    if (r == null)
+        return '无作答数据';
+    if (typeof r === 'number')
+        return '正确率 ' + Math.round(r * 100) + '%';
+    return '正确率 ' + String(r);
+}
+/** 固定做题顺序（用户 2026-12-11 定）：时政/常识 → 资料分析 → 判断推理 → 言语理解 → 数量关系 */
+const KG_FIXED_ORDER = ['政治理论', '常识判断', '资料分析', '判断推理', '言语理解与表达', '数量关系'];
+/** 按固定顺序排当日侧重（题量仍由服务端弱点×积压模型给，只固定做题次序） */
+function kgSortFixed(list) {
+    const arr = Array.isArray(list) ? list.slice() : [];
+    const idx = (m) => { const i = KG_FIXED_ORDER.indexOf(String((m && m.module) || '')); return i < 0 ? 99 : i; };
+    return arr.sort((a, b) => idx(a) - idx(b));
+}
+/**
+ * 行测估分（目标 75 对齐）：/api/stats.mastery 的模块正确率 → 国考 135 题分布加权 → 百分制估分。
+ * 权重（135 题版）：资料 20 / 判断 35（含图推）/ 言语 40 / 常识+政治 20 / 数量 15（余 5 题≈放弃不计）。
+ * 口径自洽：目标线（资料90/判断85/言语78/常识55/数量50）加权后 ≈ 75 分。
+ */
+const KG_EXAM_WEIGHTS = { '资料分析': 20, '判断推理': 35, '言语理解与表达': 40, '常识判断': 10, '政治理论': 10, '数量关系': 15 };
+function kgEstimateScore(mastery) {
+    const rows = KG_FIXED_ORDER.map((m) => {
+        const w = KG_EXAM_WEIGHTS[m] || 0;
+        const s = (mastery && mastery[m]) || null;
+        const answered = s ? (s.answered || 0) : 0;
+        const rate = s && answered > 0 ? (s.rate || 0) : null;
+        return { module: m, weight: w, answered, rate };
+    }).filter((r) => r.weight > 0);
+    const totalW = rows.reduce((t, r) => t + r.weight, 0);
+    const scored = rows.filter((r) => r.rate != null);
+    const est = scored.length
+        ? (scored.reduce((t, r) => t + r.rate * r.weight, 0) / scored.reduce((t, r) => t + r.weight, 0)) * 100
+        : null;
+    return { rows, totalW, est: est == null ? null : Math.round(est * 10) / 10, coveredW: scored.reduce((t, r) => t + r.weight, 0) };
+}
+const KG_TARGET_RATE = { '资料分析': 90, '判断推理': 85, '言语理解与表达': 78, '常识判断': 55, '政治理论': 55, '数量关系': 50 };
+export function NativePlanView({ api, onGo }) {
+    // cycle-48：取数迁 useApiMany（语义逐字等价——plan 主源 err 收敛 + sched 弱依赖 fallbackNull）
+    const { data: dApi, loading, err: schedErr } = useApiMany(api, [
+        { key: 'plan', path: '/plan' },
+        { key: 'sched', path: '/plan/schedule', fallbackNull: true },
+    ], [api]);
+    // 交互补丁（日卡片可点击）：选中当天 → 展开详情面板（全部任务 + 侧重题量）→ 一键跳刷题
+    const [selDay, setSelDay] = React.useState(null);
+    const [hoverDay, setHoverDay] = React.useState(null);
+    const panelRef = React.useRef(null);
+    // ── 补丁：今天跟随真实进度 ──
+    // 服务端 /progress.day = planStart 锚点（D1 日历日）+ 已过天数，上限＝模板天数；
+    // 客户端负责取回真实值，并提供手动推进/回退（POST /progress {day} → 服务端重锚）。
+    const [prog, setProg] = React.useState(null);
+    const [dayBusy, setDayBusy] = React.useState(false);
+    const [tick, setTick] = React.useState(0);
+    const anchoredRef = React.useRef(false);
+    // ── 补丁：周期（周）计划 + 一键重建（换年份重开一轮不用再手工捣鼓）──
+    const [cycle, setCycle] = React.useState(null);
+    const [rbOpen, setRbOpen] = React.useState(false);
+    const [rb, setRb] = React.useState({ startDate: '', examDate: '', weeks: '', reset: false });
+    const [rbBusy, setRbBusy] = React.useState(false);
+    const [rbMsg, setRbMsg] = React.useState('');
+    const [rbErr, setRbErr] = React.useState('');
+    React.useEffect(() => {
+        let cancelled = false;
+        Promise.resolve(api('/progress')).then((d) => {
+            if (!cancelled && d && !d.error)
+                setProg(d);
+        }).catch(() => { });
+        return () => { cancelled = true; };
+    }, [api, tick]);
+    // 首次进入计划页：锚定起点（今天 = D1），之后「今天」随日历自然前进
+    React.useEffect(() => {
+        if (!prog || prog.planStart || anchoredRef.current)
+            return;
+        anchoredRef.current = true;
+        const n = new Date();
+        const iso = n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + String(n.getDate()).padStart(2, '0');
+        Promise.resolve(api('/progress', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planStart: iso }) }))
+            .then(() => { setTick((t) => t + 1); })
+            .catch(() => { anchoredRef.current = false; });
+    }, [prog, api]);
+    // ── 补丁：估分卡（目标行测 75）── 取 /stats 模块正确率 → 135 题分布加权估分
+    const [stats, setStats] = React.useState(null);
+    React.useEffect(() => {
+        let cancelled = false;
+        Promise.resolve(api('/stats')).then((d) => {
+            if (!cancelled && d && !d.error)
+                setStats(d);
+        }).catch(() => { });
+        return () => { cancelled = true; };
+    }, [api, tick]);
+    // 周期计划（周）：独立取数（弱依赖，失败不阻断计划页）
+    React.useEffect(() => {
+        let cancelled = false;
+        Promise.resolve(api('/plan/cycle')).then((d) => {
+            if (!cancelled && d && !d.error)
+                setCycle(d);
+        }).catch(() => { });
+        return () => { cancelled = true; };
+    }, [api, tick]);
+    React.useEffect(() => {
+        if (selDay == null || !panelRef.current)
+            return;
+        try {
+            panelRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+        catch {
+            /* 环境不支持滚动定位时忽略（不影响选中态） */
+        }
+    }, [selDay]);
+    const plan = dApi && dApi.plan;
+    const sched = dApi && dApi.sched;
+    const err = schedErr || (!plan && loading ? '' : (!plan ? '计划数据不可用' : ''));
+    if (loading)
+        return React.createElement(KgLoad, { flex: true });
+    if (err || !plan)
+        return React.createElement(KgErr, { msg: err || '无数据', label: '学习计划加载失败' });
+    const days = Array.isArray(plan.days) ? plan.days : [];
+    const phases = Array.isArray(plan.phases) ? plan.phases : [];
+    const schedDays = (sched && Array.isArray(sched.schedule)) ? sched.schedule : [];
+    const schedByDay = new Map();
+    for (const d of schedDays)
+        schedByDay.set(Number(d.day), d);
+    const profile = sched && sched.profile;
+    const maxDay = Math.max(1, days.length || 30);
+    const curDay = Math.max(1, Math.min(maxDay, Math.round(Number(prog && prog.day) || 1)));
+    // 手动推进/回退：服务端按 day 重锚 planStart（「今天」= 该日），随后随日历继续前进
+    const setDay = (target) => {
+        const t = Math.max(1, Math.min(maxDay, Math.round(Number(target) || 1)));
+        setDayBusy(true);
+        Promise.resolve(api('/progress', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ day: t }) }))
+            .catch(() => { })
+            .then(() => { setDayBusy(false); setTick((x) => x + 1); });
+    };
+    const sel = (selDay == null) ? null : (days.find((d) => Number(d.day) === Number(selDay)) || null);
+    const selSched = sel ? (schedByDay.get(Number(sel.day)) || null) : null;
+    const goPractice = (module) => { if (onGo && module)
+        onGo('practice', { module }); };
+    // 周期节奏跳转：practice 走模块刷题；exam=整卷答题模式；essay=申论
+    const goCycle = (r) => {
+        if (!onGo || !r || !r.go)
+            return;
+        if (r.go === 'practice') {
+            if (r.module)
+                onGo('practice', { module: r.module });
+            return;
+        }
+        onGo(r.go, {});
+    };
+    // 打开重建表单：预填当前规格（阶段/节奏/规则沿用，只改日期与总周数）
+    const openRebuild = () => {
+        const sp = (cycle && cycle.spec) ? cycle.spec : {};
+        setRb({ startDate: sp.startDate || '', examDate: sp.examDate || '', weeks: sp.totalWeeks ? String(sp.totalWeeks) : '', reset: false });
+        setRbMsg('');
+        setRbErr('');
+        setRbOpen(true);
+    };
+    const doRebuild = () => {
+        if (rbBusy)
+            return;
+        setRbBusy(true);
+        setRbErr('');
+        setRbMsg('');
+        const payload = { startDate: rb.startDate, examDate: rb.examDate, resetProgress: !!rb.reset };
+        if (rb.weeks !== '' && rb.weeks != null)
+            payload.weeks = Number(rb.weeks);
+        Promise.resolve(api('/plan/cycle/rebuild', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }))
+            .then((r) => {
+                setRbBusy(false);
+                if (!r || r.error || r.ok === false) {
+                    setRbErr((r && r.error) ? r.error : '重建失败');
+                    return;
+                }
+                const f = r.files || {};
+                setRbMsg('已重建：' + (f.md || '') + (f.backup ? '（旧版备份 ' + f.backup + '）' : ''));
+                setTick((t) => t + 1);
+            })
+            .catch((e) => {
+                setRbBusy(false);
+                setRbErr('重建失败：' + ((e && e.message) ? e.message : String(e)));
+            });
+    };
+    const cplan = (cycle && cycle.plan) ? cycle.plan : null;
+    return (React.createElement("div", null,
+        React.createElement("div", { style: { display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 8, flexWrap: 'wrap' } },
+            React.createElement("span", { style: { fontWeight: 800, fontSize: 15 } }, '🗓 学习计划'),
+            React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-muted)' } },
+                phases.length + ' 阶段 · ' + days.length + ' 天冲刺模板（study-plan.md 事实源）',
+                sched ? ' · 智能排程已按画像重排侧重' : ''),
+            React.createElement("span", { style: { fontSize: 11, color: '#6366f1', fontWeight: 600 } }, '· 点卡片看当天安排，可直接开练')),
+        React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' } },
+            React.createElement("span", { style: { fontSize: 11.5, fontWeight: 800, color: '#4338ca' } }, '今天 D' + curDay + ' / ' + maxDay + ' 天'),
+            React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '3px 10px' }, disabled: dayBusy || curDay <= 1, onClick: () => setDay(curDay - 1) }, '◀ 前一天'),
+            React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '3px 10px' }, disabled: dayBusy || curDay >= maxDay, onClick: () => setDay(curDay + 1) }, '下一天 ▶'),
+            React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '3px 10px' }, disabled: dayBusy, onClick: () => setDay(1) }, '今天为 D1'),
+            prog && prog.planStart ? React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-muted)' } }, '起点 ' + prog.planStart) : null,
+            React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-muted)' } }, '· 「今天」随日期自动前进，可手动推进/回退')),
+        cplan ? (React.createElement(Card, { title: '📆 每周计划（周期主线 · 换年份一键重建）' },
+            React.createElement("div", { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 8 } },
+                React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.14)', color: '#047857' } }, cplan.startDate + ' → ' + cplan.examDate),
+                React.createElement("span", { style: { fontSize: 11.5, fontWeight: 700 } }, '共 ' + cplan.totalWeeks + ' 周'),
+                React.createElement("span", { style: { fontSize: 11.5, fontWeight: 700, color: '#4338ca' } }, cplan.started ? ('当前 W' + cplan.currentWeek) : ('距开始 ' + cplan.daysToStart + ' 天')),
+                React.createElement("span", { style: { fontSize: 11.5 } }, '距考试 ' + cplan.daysToExam + ' 天'),
+                cplan.phase ? React.createElement("span", { style: { fontSize: 11.5, fontWeight: 700 } }, '阶段：' + cplan.phase.key + ' ' + cplan.phase.name) : null),
+            cplan.phase ? React.createElement("div", { style: { fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.7, marginBottom: 8 } },
+                '目标：' + cplan.phase.goal + '　验收线：' + cplan.phase.accept) : null,
+            React.createElement("div", { style: { fontSize: 11.5, fontWeight: 700, marginBottom: 6 } },
+                (cplan.started ? '本周' : '第 1 周') + '节奏（W' + cplan.focusWeek + '）'),
+            React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 8 } },
+                (cplan.weekDays || []).map((d, i) => (React.createElement("div", { key: 'wd' + i, style: { background: d.isToday ? 'rgba(99,102,241,.08)' : 'var(--surface-card,#fff)', border: '1px solid rgba(148,163,184,.15)', borderRadius: 10, padding: '8px 10px' } },
+                    React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                        React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.10)', color: '#4338ca' } }, d.weekday),
+                        React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-muted)' } }, d.date),
+                        d.isToday ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.14)', color: '#047857' } }, '今天') : null),
+                    React.createElement("div", { style: { fontWeight: 700, fontSize: 12, marginTop: 4 } }, d.theme),
+                    React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.5, marginTop: 2 } }, d.content),
+                    onGo && d.go
+                        ? (d.go === 'practice' && Array.isArray(d.modules) && d.modules.length
+                            ? React.createElement("div", { style: { display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' } },
+                                d.modules.map((m, mi) => React.createElement("button", { key: 'mg' + mi, className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goPractice(m) }, m + ' 去练 ›')))
+                            : React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', marginTop: 6 }, onClick: () => goCycle(d) }, d.goLabel)) : null)))),
+            React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
+                React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#0ea5e9)', color: '#fff', border: 0 }, onClick: openRebuild }, '🔁 重建每周计划'),
+                React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-muted)' } }, '换年份重开一轮：只改起始日与目标考试日，阶段 / 节奏 / 规则沿用现有规格'),
+                cycle && cycle.files ? React.createElement("span", { style: { fontSize: 10, color: 'var(--text-muted)' } }, '规格 ' + cycle.files.spec) : null),
+            rbOpen ? (React.createElement("div", { style: { marginTop: 10, padding: 10, border: '1px dashed rgba(148,163,184,.35)', borderRadius: 10, background: 'rgba(148,163,184,.06)' } },
+                React.createElement("div", { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' } },
+                    React.createElement("label", { style: { fontSize: 11, display: 'flex', flexDirection: 'column', gap: 3 } }, '起始日期',
+                        React.createElement("input", { type: 'date', value: rb.startDate, onChange: (e) => setRb({ ...rb, startDate: e.target.value }) })),
+                    React.createElement("label", { style: { fontSize: 11, display: 'flex', flexDirection: 'column', gap: 3 } }, '目标考试日',
+                        React.createElement("input", { type: 'date', value: rb.examDate, onChange: (e) => setRb({ ...rb, examDate: e.target.value }) })),
+                    React.createElement("label", { style: { fontSize: 11, display: 'flex', flexDirection: 'column', gap: 3 } }, '总周数',
+                        React.createElement("input", { type: 'number', min: 1, max: 520, value: rb.weeks, onChange: (e) => setRb({ ...rb, weeks: e.target.value }) })),
+                    React.createElement("label", { style: { fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 } },
+                        React.createElement("input", { type: 'checkbox', checked: rb.reset, onChange: (e) => setRb({ ...rb, reset: e.target.checked }) }),
+                        '清空作答记录（保留错题本）'),
+                    React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700 }, disabled: rbBusy, onClick: doRebuild }, rbBusy ? '重建中…' : '确认重建'),
+                    React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setRbOpen(false) }, '取消')),
+                rbErr ? React.createElement("div", { style: { fontSize: 11, color: '#dc2626', marginTop: 6 } }, rbErr) : null,
+                rbMsg ? React.createElement("div", { style: { fontSize: 11, color: '#047857', marginTop: 6, wordBreak: 'break-all' } }, rbMsg) : null)) : null)) : null,
+        profile ? (React.createElement(Card, { title: '🎯 画像侧重（弱点 × 积压，1/(rate+0.15) 同源模型）' },
+            React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 8 } }, kgSortFixed(profile.focus || profile.modules || []).slice(0, 6).map((f, i) => (React.createElement("div", { key: String(f.module) + i, style: { background: 'var(--surface-card,#fff)', border: '1px solid rgba(148,163,184,.15)', borderRadius: 10, padding: '8px 10px' } },
+                React.createElement("div", { style: { fontWeight: 700, fontSize: 12 } }, f.module),
+                React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 } },
+                    profileRateText(f),
+                    typeof f.backlog === 'number' && f.backlog > 0 ? ' · 积压 ' + f.backlog : ''))))))) : null,
+        stats ? (React.createElement(Card, { title: '🎯 目标差距 · 行测估分（目标 75）' },
+            (() => {
+                const est = kgEstimateScore(stats.mastery);
+                const hasData = est.rows.some((r) => r.answered > 0);
+                if (!hasData)
+                    return React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)' } },
+                        '还没有作答数据 — 做完第一张卷后这里会显示估分、与 75 分线的差距、每个模块离目标正确率的距离。');
+                const estColor = est.est >= 75 ? '#10b981' : est.est >= 60 ? '#6366f1' : '#f59e0b';
+                const gap = est.est - 75;
+                const gapText = gap >= 0 ? ('超目标 +' + gap.toFixed(1)) : ('差 ' + Math.abs(gap).toFixed(1) + ' 分');
+                return React.createElement("div", null,
+                    React.createElement("div", { style: { display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap', marginBottom: 8 } },
+                        React.createElement("span", { style: { fontSize: 34, fontWeight: 800, color: estColor } }, String(est.est)),
+                        React.createElement("span", { style: { fontSize: 13, color: 'var(--text-muted)' } }, gapText + ' · 已练模块覆盖 ' + est.coveredW + '/' + est.totalW + ' 分值权重'),
+                        React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, '按国考 135 题分值分布加权（资料20/判断35/言语40/常识+政治20/数量15）')),
+                    est.rows.map((r, i) => {
+                        const tr = KG_TARGET_RATE[r.module] || 0;
+                        const cur = r.rate == null ? null : Math.round(r.rate * 100);
+                        const gap2 = cur == null ? null : cur - tr;
+                        return React.createElement("div", { key: 'er' + i, style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
+                            React.createElement("span", { style: { fontSize: 11.5, flex: '0 0 110px', fontWeight: 700 } }, r.module),
+                            React.createElement("span", { style: { fontSize: 11, width: 150, color: 'var(--text-muted)' } },
+                                (cur == null ? '— 未开练' : (cur + '%')) + ' / 目标 ' + tr + '%' + (r.answered ? '（' + r.answered + ' 题）' : '')),
+                            cur == null ? null
+                                : React.createElement("span", { style: { ...KV_TAG, background: gap2 >= 0 ? 'rgba(16,185,129,.14)' : 'rgba(245,158,11,.14)', color: gap2 >= 0 ? '#047857' : '#b45309' } },
+                                    gap2 > 0 ? '达标 +' + gap2 : gap2 === 0 ? '达标' : '差 ' + Math.abs(gap2) + ' 个点'),
+                            onGo ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goPractice(r.module) }, '去练 ›') : null);
+                    }),
+                    React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-faint)', marginTop: 6 } },
+                        '估分随每次判分自动更新；目标线口径：资料≥90% 判断≥85% 言语≥78% 常识≥55% 数量做8对6。'));
+            })())) : null,
+        sel ? (React.createElement("div", { ref: panelRef, style: { marginBottom: 12 } },
+            React.createElement(Card, { title: 'D' + sel.day + ' · ' + sel.title + (Number(sel.day) === curDay ? '（今天）' : '') },
+                React.createElement("div", { style: { fontSize: 12, lineHeight: 1.8 } },
+                    (sel.tasks || []).length
+                        ? (sel.tasks || []).map((t, ti) => (React.createElement("div", { key: 't' + ti, style: { marginBottom: 2 } }, '· ' + t)))
+                        : React.createElement("div", { style: { color: 'var(--text-muted)' } }, '（模板未写当天任务）'),
+                    selSched && Array.isArray(selSched.focus) && selSched.focus.length
+                        ? (React.createElement("div", { style: { marginTop: 10, paddingTop: 10, borderTop: '1px dashed rgba(148,163,184,.25)' } },
+                            React.createElement("div", { style: { fontWeight: 700, fontSize: 12, marginBottom: 2 } }, '当日侧重 · 建议题量'),
+                            React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 6 } }, '做题顺序：时政/常识 → 资料分析 → 判断推理 → 言语理解 → 数量关系（题量按弱点自动，顺序固定）｜保温层：每模块点「去练 ›」各抽一卷（每卷 10 题，做建议题量即可停），主攻模块连抽到建议量'),
+                            kgSortFixed(selSched.focus).map((f, fi) => (React.createElement("div", { key: 'f' + fi, style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
+                                React.createElement("span", { style: { fontSize: 11.5, flex: 1, minWidth: 0, fontWeight: f.primary ? 700 : 400 } }, f.module + (f.primary ? '（主攻）' : '')),
+                                React.createElement("span", { style: { fontSize: 11, fontWeight: 700, color: f.primary ? '#4338ca' : 'var(--text-muted)' } }, (f.suggested || 0) + ' 题'),
+                                onGo ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goPractice(f.module) }, '去练 ›') : null)))))
+                        : null,
+                    React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
+                        selSched && selSched.primary
+                            ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => goPractice(selSched.primary) }, '🎯 主攻加深：' + selSched.primary + '（10 题一卷，可连抽）')
+                            : null,
+                        React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setDay(sel.day) }, '📌 设为今天（D' + sel.day + '）'),
+                        React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setSelDay(curDay) }, '跳到今天（D' + curDay + '）'),
+                        React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setSelDay(null) }, '收起')))))) : null,
+        React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(240px,1fr))', gap: 10 } }, days.map((d, i) => {
+            const s = schedByDay.get(Number(d.day));
+            const phaseIdx = phases.findIndex((p) => Number(d.day) >= p.startDay && Number(d.day) <= p.endDay);
+            const c = planPhaseColor(phaseIdx >= 0 ? phaseIdx : i);
+            const isToday = Number(d.day) === curDay;
+            const isSel = selDay != null && Number(selDay) === Number(d.day);
+            const isHover = hoverDay === Number(d.day);
+            return (React.createElement("div", {
+                key: String(d.day),
+                role: "button",
+                tabIndex: 0,
+                "aria-pressed": isSel,
+                title: '点击查看当天安排',
+                onClick: () => setSelDay(isSel ? null : Number(d.day)),
+                onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelDay(isSel ? null : Number(d.day));
+                } },
+                onMouseEnter: () => setHoverDay(Number(d.day)),
+                onMouseLeave: () => setHoverDay(null),
+                style: {
+                    background: 'var(--surface-card,#fff)', borderRadius: 12, padding: 12,
+                    border: isSel ? '2px solid #4338ca' : isToday ? '2px solid #6366f1' : '1px solid rgba(148,163,184,.15)',
+                    boxShadow: isSel ? '0 0 0 3px rgba(99,102,241,.18)' : isToday ? '0 0 0 3px rgba(99,102,241,.12)' : undefined,
+                    cursor: 'pointer',
+                    transform: (isHover && !isSel) ? 'translateY(-1px)' : undefined,
+                    transition: 'transform .12s ease, box-shadow .12s ease',
+                } },
+                React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 } },
+                    React.createElement("span", { style: { ...KV_TAG, background: c + '18', color: c } }, 'D' + d.day),
+                    React.createElement("span", { style: { fontWeight: 700, fontSize: 12.5, flex: 1, minWidth: 0 } }, d.title),
+                    isToday ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.14)', color: '#4338ca' } }, '今天') : null),
+                (d.tasks || []).slice(0, 3).map((t, ti) => (React.createElement("div", { key: ti, style: { fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: 2 } }, '· ' + t))),
+                s && Array.isArray(s.focus) && s.focus.length ? (React.createElement("div", { style: { marginTop: 8, paddingTop: 8, borderTop: '1px dashed rgba(148,163,184,.25)' } },
+                    s.focus.slice(0, 3).map((f, fi) => (React.createElement("div", { key: fi, style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 } },
+                        React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-secondary)', flex: 1, minWidth: 0 } }, f.module),
+                        React.createElement("span", { style: { fontSize: 10.5, fontWeight: 700, color: fi === 0 ? '#4338ca' : 'var(--text-muted)' } }, (f.suggested || 0) + ' 题')))),
+                    React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 } },
+                        React.createElement(Bar, { pct: (s.focus.reduce((t, f) => t + (f.weight || 0), 0) * 100) || 0 })))) : null));
+        }))));
+}
+
+export function NativeSearchView({ api }) {
+    const [q, setQ] = React.useState('');
+    // React 经 combo 为 any 形态，泛型调用会触发 TS2347——用类型断言代替 useState<T>
+    const [source, setSource] = React.useState('md');
+    const [results, setResults] = React.useState(null);
+    const [busy, setBusy] = React.useState(false);
+    const [err, setErr] = React.useState('');
+    const run = React.useCallback(async (kw) => {
+        const k = String(kw || '').trim();
+        if (!k)
+            return;
+        setBusy(true);
+        setErr('');
+        try {
+            if (source === 'hs13') {
+                // cycle-49：落地 manifest 声明的 ui:search 消费 /api/huasheng13/search
+                //（此前仅 /api/search 三库全文，方法论语料检索页查不到 → 声明漂移）。
+                const r = await api('/huasheng13/search?q=' + encodeURIComponent(k) + '&limit=15');
+                const rows = Array.isArray(r.results) ? r.results.map((x) => ({
+                    file: x.file || x.moduleId || '方法论语料',
+                    snippet: Array.isArray(x.snippets) && x.snippets.length ? x.snippets.join('\n---\n') : String(x.highlight || x.title || ''),
+                })) : [];
+                setResults(rows);
+            }
+            else if (source === 'pool') {
+                // cycle-58：统一池 FTS5 trigram 跨源检索（跨源去重 + 源多样性轮转）——
+                // 知识检索页成为「三源统一入口」，落地 manifest ui:search 消费 /api/pool/search。
+                const r = await api('/pool/search?q=' + encodeURIComponent(k) + '&limit=20');
+                const rows = Array.isArray(r.results) ? r.results.map((x) => ({
+                    file: [x.module, x.kadian].filter(Boolean).join(' · ') || '统一题库',
+                    snippet: String(x.stem || '').slice(0, 300) + (Array.isArray(x.sources) && x.sources.length ? '\n〔出处 ' + x.sources.length + ' 处〕' : ''),
+                })) : [];
+                setResults(rows);
+            }
+            else {
+                const r = await api('/search?q=' + encodeURIComponent(k));
+                setResults(Array.isArray(r.results) ? r.results : []);
+            }
+        }
+        catch (e) {
+            setErr(String((e && e.message) || e));
+            setResults([]);
+        }
+        finally {
+            setBusy(false);
+        }
+    }, [api, source]);
+    return (React.createElement("div", null,
+        React.createElement("div", { style: { display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 12, flexWrap: 'wrap' } },
+            React.createElement("span", { style: { fontWeight: 800, fontSize: 15 } }, "\uD83D\uDD0E \u77E5\u8BC6\u68C0\u7D22"),
+            React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-muted)' } }, source === 'md' ? 'sakib / kaogong-skill / developer2gwy 三库全文（DFS 限深 3 · 命中上限 15）'
+                : source === 'hs13' ? '花生十三体系 25 篇语料全文（BM25 · 只裁尾留首）'
+                    : '统一题库 .kaogong.db 跨源检索（FTS5 trigram · 去重聚合 + 源轮转）'),
+            React.createElement("span", { style: { marginLeft: 'auto', display: 'flex', gap: 4 }, role: "group", "aria-label": "\u68C0\u7D22\u8BED\u6599\u6E90" }, [['md', '三库全文'], ['hs13', '方法论语料'], ['pool', '统一题库']].map(([s, label]) => (React.createElement("button", { key: s, className: "kg-navbtn", "aria-pressed": source === s, style: { fontSize: 11, padding: '4px 10px', ...(source === s ? { background: 'rgba(99,102,241,.14)', borderColor: '#6366f1', color: '#4338ca', fontWeight: 700 } : {}) }, onClick: () => { if (source !== s) {
+                    setSource(s);
+                    setResults(null);
+                } } }, label))))),
+        React.createElement("div", { style: { display: 'flex', gap: 8, marginBottom: 14 } },
+            React.createElement("input", { value: q, onChange: (e) => setQ(e.target.value), onKeyDown: (e) => { if (e.key === 'Enter')
+                    run(q); }, placeholder: "\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u5982\uFF1A\u56FE\u5F62\u63A8\u7406 / \u622A\u4F4D\u76F4\u9664 / \u5E38\u8BC6\u5224\u65AD\u2026", style: { flex: 1, minWidth: 0, padding: '9px 13px', borderRadius: 10, border: '1.5px solid rgba(148,163,184,.35)', fontSize: 13, fontFamily: 'inherit', background: 'var(--surface-card,#fff)', color: 'inherit' } }),
+            React.createElement("button", { className: "kg-navbtn", style: { padding: '9px 18px', fontWeight: 700 }, disabled: busy || !q.trim(), onClick: () => run(q) }, busy ? '检索中…' : '检索')),
+        busy ? React.createElement(KgLoad, { label: "\u5168\u6587\u626B\u63CF\u4E2D\u2026" }) : null,
+        !busy && err ? React.createElement(KgErr, { msg: err, label: "\u68C0\u7D22\u5931\u8D25" }) : null,
+        !busy && results !== null && !err ? (results.length
+            ? React.createElement("div", null, results.map((r, i) => (React.createElement("div", { key: String(i) },
+                React.createElement(Card, null,
+                    React.createElement("div", { style: { fontSize: 11, color: '#6366f1', marginBottom: 6, fontWeight: 600 } }, r.file),
+                    React.createElement("div", { style: { fontSize: 12.5, lineHeight: 1.75, whiteSpace: 'pre-wrap', color: 'var(--text-secondary,#334155)' } }, r.snippet))))))
+            : React.createElement(KgEmpty, { text: '「' + q + '」无命中 —— 换个关键词试试（' + (source === 'md' ? '仅匹配 md/txt 文件内容' : source === 'hs13' ? '检索方法论语料，未安装时请先到题库管理下载' : '统一池未就绪时先到题库管理重建') + '）', pad: 30 })) : null,
+        !busy && results === null && !err ? React.createElement(KgEmpty, { text: "\u8F93\u5165\u5173\u952E\u8BCD\u540E\u56DE\u8F66\u6216\u70B9\u300C\u68C0\u7D22\u300D", pad: 30 }) : null));
+}
+export function NativeMethodView({ api, initialTopic, onGo }) {
+    const [topics, setTopics] = React.useState(null);
+    const [cur, setCur] = React.useState(null);
+    const [err, setErr] = React.useState('');
+    const [loading, setLoading] = React.useState(true);
+    React.useEffect(() => {
+        let cancelled = false;
+        api('/methods').then((r) => {
+            if (cancelled)
+                return;
+            const list = Array.isArray(r.topics) ? r.topics.filter((t) => t && t.exists) : [];
+            setTopics(list);
+            // cycle-49：深链自动展开对应主题（图谱「读方法论」直达正文，不再停在空态）
+            const seed = String(initialTopic || '');
+            if (seed) {
+                const hit = list.find((t) => String(t.id) === seed || String(t.label) === seed);
+                if (hit) {
+                    api('/method?topic=' + encodeURIComponent(hit.id)).then((doc) => {
+                        if (!cancelled && doc && !doc.error)
+                            setCur(doc);
+                    }).catch(() => { });
+                }
+            }
+            setLoading(false);
+        }).catch((e) => { if (!cancelled) {
+            setErr(String((e && e.message) || e));
+            setLoading(false);
+        } });
+        return () => { cancelled = true; };
+    }, [api, initialTopic]);
+    const open = React.useCallback(async (t) => {
+        setErr('');
+        try {
+            const r = await api('/method?topic=' + encodeURIComponent(t.id));
+            if (r && r.error)
+                setErr(String(r.error));
+            else
+                setCur(r);
+        }
+        catch (e) {
+            setErr(String((e && e.message) || e));
+        }
+    }, [api]);
+    if (loading)
+        return React.createElement(KgLoad, { flex: true });
+    if (err && !topics)
+        return React.createElement(KgErr, { msg: err, label: "\u65B9\u6CD5\u53C2\u8003\u52A0\u8F7D\u5931\u8D25" });
+    return (React.createElement("div", null,
+        React.createElement("div", { style: { display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 12, flexWrap: 'wrap' } },
+            React.createElement("span", { style: { fontWeight: 800, fontSize: 15 } }, "\uD83D\uDCD6 \u65B9\u6CD5\u53C2\u8003"),
+            React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-muted)' } }, "kaogong-skill \u5341\u4E3B\u9898\u53C2\u8003\u6587\u6863\uFF08\u884C\u6D4B/\u7533\u8BBA/\u804C\u6D4B/\u516C\u57FA\u2026\uFF09"),
+            onGo ? React.createElement("button", { className: "kg-navbtn", style: { marginLeft: 'auto', fontSize: 11, padding: '4px 10px' }, onClick: () => onGo('topics', { tab: 'method' }) }, "\uD83C\uDFAF \u53BB\u4E13\u9898\u00B7\u65B9\u6CD5\u8BBA\u4E3B\u533A \u203A") : null),
+        React.createElement("div", { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 } }, (topics || []).map((t) => (React.createElement("button", { key: t.id, className: "kg-navbtn", style: cur && cur.topic === t.id ? { background: 'rgba(99,102,241,.14)', borderColor: '#6366f1', color: '#4338ca', fontWeight: 700 } : undefined, onClick: () => open(t) }, t.label)))),
+        err ? React.createElement(KgErr, { msg: err, label: "\u8BFB\u53D6\u5931\u8D25" }) : null,
+        !cur && !err ? React.createElement(KgEmpty, { text: "\u70B9\u4E0A\u65B9\u4E3B\u9898\u6807\u7B7E\u8BFB\u53D6\u5BF9\u5E94\u53C2\u8003\u6587\u6863", pad: 20 }) : null,
+        cur ? (React.createElement(Card, { title: (cur.file || '') + '（' + String(cur.content || '').length + ' 字符）' },
+            React.createElement("div", { style: { fontSize: 12.5, lineHeight: 1.85, whiteSpace: 'pre-wrap' } }, cur.content))) : null));
+}

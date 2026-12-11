@@ -1,0 +1,89 @@
+---
+title: dsh-kaogong 研究文档索引（docs/research/）
+status: current
+updated: 2026-11-26
+---
+# dsh-kaogong 研究文档索引（docs/research/）
+
+> 中文思维 · 数学模型/数据结构/算法 → 语言/学习场景启发 → 代码落地 → 验证方式
+> 全部研究均有本仓库真实代码落地（文件:行号可定位），杜绝空谈；与 `.cycles/cycles/cycle-19/` 的任务清单联动闭环。
+
+## 阅读矩阵（按需求选路）
+
+| 你想理解… | 读 | 核心模型 | 代码落点 |
+|---|---|---|---|
+| 出题优先级/重要性怎么算 | [01-PageRank幂迭代与知识点优先级.md](01-PageRank幂迭代与知识点优先级.md) | PageRank d=0.85 幂迭代 | `graph-analytics.ts:80` |
+| 方法论检索为什么准 | [02-BM25与中文双粒度检索.md](02-BM25与中文双粒度检索.md) | BM25 k1=1.2 b=0.75 + bigram | `huasheng13.ts:56` |
+| 错题怎么排下次复习 | [03-五箱SRS与遗忘曲线.md](03-五箱SRS与遗忘曲线.md) | 五箱 SRS + 遗忘曲线 | `srs.ts` |
+| 知识地图为什么好看 | [04-力导向布局与知识地图.md](04-力导向布局与知识地图.md) | FR 力导向 k=√(area/V) | `graph-physics.ts` |
+| 缓存/并发怎么不失控 | [05-LRU环形缓冲与代际令牌.md](05-LRU环形缓冲与代际令牌.md) | LRU/环形/代际令牌 | `http.ts:326` `paperData.ts` |
+| 哪些能力牵一发动全身 | [06-中介中心性与社区发现.md](06-中介中心性与社区发现.md) | Brandes/标签传播/并查集 | `graph-analytics.ts:106` |
+| 数据为什么不会写坏 | [07-内容寻址与原子写与Merkle.md](07-内容寻址与原子写与Merkle.md) | sha1 寻址/tmp+rename/Merkle | `dataRoot.ts:42` |
+| 白盒面板的数字怎么读 | [08-遥测分位数与控制带.md](08-遥测分位数与控制带.md) | p50/p95/WE 规则 | `http.ts` 遥测域 |
+| 参考插件学到了什么 | [09-参考插件技巧实证清单.md](09-参考插件技巧实证清单.md) | dsh-ops 12 条 + dsh-context 7 条 | 各处（表内✅） |
+| 图上的粒子在表达什么 | [10-流动语义与桑基思维.md](10-流动语义与桑基思维.md) | 流网络守恒律 | `graph-physics.ts:18` |
+| 多库题怎么统一检索/选模型 | [11-统一存储与模型自选架构.md](11-统一存储与模型自选架构.md) | canonical_id + FTS5 trigram + provider/model 路由 | `adapters/naoku.ts` `adapters/tuxing.ts` |
+| 刷题能不能跨题库/怎么不偏斜 | [12-统一题目池与多源抽题.md](12-统一题目池与多源抽题.md) | 跨仓 qid 身份 + 分层加权采样 | `adapters/repoData.ts` `adapters/naoku.ts` |
+| 题库和关系怎么统一入库 | [13-kaogong-db统一知识库.md](13-kaogong-db统一知识库.md) | 统一边表关系 + 可重建派生库 | `adapters/naoku.ts` `server/http.ts` |
+| 什么算本项目内核/边界在哪 | [14-内核边界契约.md](14-内核边界契约.md) | 四层依赖 + 六条不变量 | `adapters/repoData.ts` `server/http.ts` |
+| **四篇怎么合起来做** | [15-全局整合分析.md](15-全局整合分析.md) | 统一口径 + 单条主线 + 一致性核对 | 全部 `src/**` |
+| 题库覆盖到底全不全 | [16-题库覆盖审计.md](16-题库覆盖审计.md) | 16 仓库 × 摄入矩阵 | `adapters/poolSources.ts` |
+| 白盒面板的性能数字归因 | [17-性能研究白盒面板.md](17-性能研究白盒面板.md) | 分位数归因 + 优化路径 | `server/poolObservability.ts` |
+| 研究怎么闭环回代码 | [18-研究迭代闭环T032T033.md](18-研究迭代闭环T032T033.md) | T-033 检索降权 + T-032 重建作业化 | `server/poolApi.ts` |
+| 取题层怎么升级的 | [19-阶段2取题层升级.md](19-阶段2取题层升级.md) | 五维贯通 + 学习事件双写 | `server/srs.ts` `src/client/views/study-view.tsx` |
+| 外源题库最后一公里 | [20-端到端打通与主题适配.md](20-端到端打通与主题适配.md) | 端到端链路 + 主题适配 | `src/client/views/**` |
+| 跨源重复题怎么合并 | [21-跨源去重治理.md](21-跨源去重治理.md) | 内容指纹 + 来源全标记 + 解析多版本 | `adapters/poolUpsert.ts` `adapters/poolDb.ts` |
+| 间歇假红怎么根治 | [22-IMG04间歇假红根治.md](22-IMG04间歇假红根治.md) | 概率补捞 → 确定性两级配额 | `adapters/poolDb.ts` `src/server/dataApi.ts` |
+| issue 与分支治理怎么落地 | [23-GitHub开放issue分析与分支治理.md](23-GitHub开放issue分析与分支治理.md) | gitflow 血缘嫁接 + PR #7 | `docs/agents/BRANCHING-STRATEGY.md` |
+| 纸质补录为何「好像没实现」 | [2026-11-14-issue3-history-import-gap.md](2026-11-14-issue3-history-import-gap.md) | 搜索三通道 + 随机抽样失效根因 | `adapters/paperData.ts` `src/server/historyApi.ts` |
+| issue #1/#2/#3 关闭核对 | [2026-11-14-issues-1-2-3-implementation-audit.md](2026-11-14-issues-1-2-3-implementation-audit.md) | 实现全量核对审计 | 全部 `src/**` |
+| **统一架构的数学模型总纲** | [25-统一架构的数学模型与数据结构.md](25-统一架构的数学模型与数据结构.md) | canonical 身份 + 统一边图 + 租户分区 + 新鲜度单调闸门 + 四维缓存键 | `poolDb.ts` `kernel.ts` `cache.ts` `poolObservability.ts` |
+| **v9 统一架构（六层收敛）** | [26-统一架构数学模型v9.md](26-统一架构数学模型v9.md) | 域五元组 + 检索信封 + 键空间·失效图 + 配额函数 + 权威库·镜像 + 视图注册表 | `shared/domains.ts` `server/dataGate.ts` `server/cache.ts` `server/dataEvents.ts` `shared/kernel.ts` `server/reviewStore.ts` `client/view-registry.ts` |
+| **v9 数据层库表设计** | [27-数据层库表设计v9.md](27-数据层库表设计v9.md) | 派生/用户/控制三分组 + 26 表设计依据 + 7 条迁移纪律 + 3 条扩展路径 | `shared/storage.ts` `adapters/poolDb.ts` `server/reviewStore.ts` |
+| **架构收敛实施账本** | [24-架构收敛实施账本.md](24-架构收敛实施账本.md) | cycle-49~59 收敛任务逐条账本（做什么/落点/验证） | 全部 `src/**` |
+
+## 🏗 架构升级总纲（cycle-35 · 11~15 五篇合读）
+
+**这五篇不是五个独立课题，是同一件事的五个面。读任何一篇之前，先读总纲。**
+
+```
+研究 14（分层原则）── 边界在哪
+      ↓ 约束
+研究 13（存储载体）── 事实源放哪、长什么样
+      ↓ 支撑
+研究 12（取题算法）── 怎么从事实源取题
+      ↓ 复用
+研究 11（模型接入）── AI 增强怎么用宿主模型
+      ↑ 全部受
+研究 15（整合分析）── 统一口径 + 单条主线 + 与真实代码的一致性核对
+```
+
+**统一口径（2026-11-18 统一，此前各篇自定、现已作废）**：
+
+| 项 | 口径 |
+|---|---|
+| canonical_id 主键 | **qid 优先**（跨仓实测 327/327 一致）→ fp → sha256 兜底 |
+| 存储层名 | **`.kaogong.db`**（`data/` 下，项目自有派生库） |
+| 载体边界 | `.naoku.db` = **上游投影**（禁写自有表）；`.kaogong.db` = **自有派生物**（可全量重建） |
+| 阶段编号 | **阶段 0-4**（统一主线，见研究 15 §1.2；各篇自定的 S/P/K 编号作废） |
+
+**实施主线**：
+
+| 阶段 | 内容 | 服务 |
+|---|---|---|
+| **0** | 基线固化（修既有失败 + 内核边界守卫先行） | 质量基线 |
+| **1** | 存储层落地（schema + 摄入 + 关系 + 端点 + 视图） | 底座 |
+| **2** | 取题层升级（多源分层抽题 + 五维标注贯通） | issue #5 |
+| **3** | 检索层升级（统一检索 + 图推桥接） | issue #4 |
+| **4** | 模型接入（ctx.llm 直连 + 模型自选 UI） | AI 增强 |
+
+## 方法论约定（本目录所有文章共同遵守）
+
+1. **五段式**：数学定义 → 本插件代码落地（文件:行号）→ 中文思维/语言场景启发 → 工程实践价值 → 验证方式（可运行的命令）。
+2. **只写有落地的**：每个模型必须有仓库内真实代码位置与测试断言支撑——「方便验证与工程实践」是硬门槛。
+3. **历史事故即教材**：v1.8 魔数塌缩 / cycle-14 争抢 / cycle-17 跨项目污染等事故在各篇「落地」段如实引用——**失败案例比成功案例更有教学价值**。
+4. **语言场景启发服务于功能设计**：每篇的「场景启发」段必须能反推到某个 UI/算法决策，否则删。
+
+## 更新流程
+
+新增研究 = 本目录加一篇 + 本 README 阅读矩阵加一行 + smoke RDOC 守卫覆盖（`.cycles/cycles/cycle-19/任务清单.md` R-TEST-1）。

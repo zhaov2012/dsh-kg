@@ -1,0 +1,848 @@
+/**
+ * study-view.ts — 学习类视图族（cycle-13 T-025 从 client.ts 拆出）
+ * 仪表盘 / 刷题 / 错题本 / 图形推理 / 深度题库。
+ * cycle-13 对话窗口瘦身：会话练题控件已整体删除，
+ * 练题流程收敛到左栏「考公学习」面板（对话窗口回归纯对话）。
+ */
+// ── 补丁：练习卷计时（每卷限时 + 暂停 + 超时未答题判 0 分计入 /check）──
+// · draw() 开卷时 setPaperTotal 同步开表：SRS 卷 60s/题、随机/专项卷 55s/题（向上取整）。
+// · 「⏸ 暂停」在未揭示当前题判分时才可用（已判分=该题已定格，不能靠暂停偷时间）。
+// · 归零时逐题 POST /check {answer:''} 把未答题判 0（错题进错题本，mastery 口径计入），
+//   然后展示「⏰ 时间到」结算卡。手动交卷按实际剩余题数同样补判。
+const KG_PRACTICE_LIMITS = {
+    'SRS 智能（错题回炉）': 60,
+    '随机 / 专项 / 题型卷': 55,
+};
+export function kgPaperLimitSec(n, mode) {
+    const per = mode === 'srs' ? KG_PRACTICE_LIMITS['SRS 智能（错题回炉）'] : KG_PRACTICE_LIMITS['随机 / 专项 / 题型卷'];
+    return n * per;
+}
+export function kgFormatClock(sec) {
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.max(0, sec % 60);
+    return (h > 0 ? String(h).padStart(2, '0') + ':' : '') + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+}
+export async function kgSubmitBlank(api, q) {
+    if (!q)
+        return null;
+    try {
+        return await api('/check', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ question: q, answer: '' }),
+        });
+    }
+    catch {
+        return null;
+    }
+}
+import { React, entries, Stat, Bar, Card, RichText, KV_TAG, KV_BTN, SourceBadge, KgLoad, KgErr, KgChips, KgEmpty } from '../ui-kit.js';
+// cycle-25：题目七段渲染接入统一组件域 question-kit（组装器 + QwZoomHost 图片放大宿主）
+import { QwZoomHost, QwPaperMode } from '../question/question-kit.js';
+/* ════════════ cycle-15 专项刷题记忆（/api/memory · 按工作区命名空间隔离）════════════
+   三端同步契约：manifest 声明 /api/memory → server/srs.js memoryApi 实现 → 本视图族消费。
+   语义：进入专项视图时读「上次练到 xx 的 xx 题」，翻题/换题时静默回写；
+   恢复 = 一键把该视图恢复到上次的模块 + 原题对象（题目整对象入记忆，保证「跳回原题」）。 */
+/** 相对时间文案（确定性：同输入同输出；无效/未来时间戳回退为空 → 横幅自动隐藏该段） */
+function kgMemAgo(ts) {
+    const t = Number(ts);
+    if (!isFinite(t) || t <= 0)
+        return '';
+    const s = Math.max(0, Math.floor((Date.now() - t) / 1000));
+    if (s < 60)
+        return '刚刚';
+    if (s < 3600)
+        return Math.floor(s / 60) + ' 分钟前';
+    if (s < 86400)
+        return Math.floor(s / 3600) + ' 小时前';
+    return Math.floor(s / 86400) + ' 天前';
+}
+/** 记忆钩子：GET /api/memory 载入指定 kind + save() 静默 POST 回写。
+ *  字段全部可选降级：端点未就绪/网络失败一律 loaded=true + data=null（不阻塞视图）；
+ *  save 永不抛错（学习路径不因记忆失败中断）。hook 数恒定：useState×2 + useEffect×1 + useCallback×1。 */
+function useKgMem(api, kind) {
+    const [data, setData] = React.useState(null);
+    const [loaded, setLoaded] = React.useState(false);
+    React.useEffect(() => {
+        let dead = false;
+        setLoaded(false);
+        try {
+            Promise.resolve(api('/memory')).then((d) => {
+                if (dead)
+                    return;
+                const m = d && d.memory && d.memory[kind];
+                setData(m && typeof m === 'object' ? m : null);
+                setLoaded(true);
+            }).catch(() => { if (!dead)
+                setLoaded(true); });
+        }
+        catch {
+            if (!dead)
+                setLoaded(true);
+        }
+        return () => { dead = true; };
+    }, [api, kind]);
+    const save = React.useCallback((patch) => {
+        try {
+            Promise.resolve(api('/memory', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ kind, data: patch }),
+            })).catch(() => { });
+        }
+        catch { /* 记忆失败静默 */ }
+    }, [api, kind]);
+    return { data, loaded, save };
+}
+function KgMemBanner(props) {
+    const d = props && props.data;
+    if (!d)
+        return null;
+    return (React.createElement("div", { style: {
+            display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+            marginBottom: 12, padding: '9px 13px', borderRadius: 12,
+            background: 'linear-gradient(135deg,rgba(99,102,241,.10),rgba(139,92,246,.08))',
+            border: '1px solid rgba(99,102,241,.28)',
+        } },
+        React.createElement("span", { style: { fontSize: 12.5, fontWeight: 700, color: '#4f46e5' } }, '💾 ' + String(props.text || '上次练到这里')),
+        d.at ? React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, kgMemAgo(d.at)) : null,
+        React.createElement("button", { style: { marginLeft: 'auto', border: 0, cursor: 'pointer', fontFamily: 'inherit', padding: '6px 14px', borderRadius: 9, fontSize: 12, fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff' }, onClick: props.onResume }, '▶ 继续上次'),
+        React.createElement("button", { style: { border: '1px solid rgba(148,163,184,.4)', background: 'transparent', cursor: 'pointer', fontFamily: 'inherit', padding: '6px 12px', borderRadius: 9, fontSize: 12, color: 'var(--text-muted)' }, onClick: props.onDismiss }, '从头开始')));
+}
+export function NativeDashboardView({ api, onGo }) {
+    const [payload, setPayload] = React.useState(null);
+    const [err, setErr] = React.useState(null);
+    const [loading, setLoading] = React.useState(true);
+    React.useEffect(() => {
+        let cancelled = false;
+        setLoading(true);
+        (async () => {
+            try {
+                const [st, stats, papers, eh, xh] = await Promise.all([
+                    api('/status'), api('/stats'),
+                    api('/papers?_=1').catch(() => ({ total: 0, subjects: [] })),
+                    api('/essay/history').catch(() => ({ total: 0, avgRatio: 0 })),
+                    api('/paper/exam/history').catch(() => ({ total: 0, avgRate: 0 })),
+                ]);
+                const subj = (papers && papers.subjects) || [];
+                const extra = {
+                    paperTotal: (papers && papers.total) || 0,
+                    essayPapers: (subj.find((x) => x.subject === '申论') || {}).count || 0,
+                    xingcePapers: (subj.find((x) => x.subject === '行测') || {}).count || 0,
+                    essayCount: (eh && eh.total) || 0, avgEssay: (eh && eh.avgRatio) || 0,
+                    examCount: (xh && xh.total) || 0, avgExam: (xh && xh.avgRate) || 0,
+                };
+                if (!cancelled) {
+                    setPayload({ st, stats, extra });
+                    setErr(null);
+                }
+            }
+            catch (e) {
+                if (!cancelled)
+                    setErr(String((e && e.message) || e));
+            }
+            finally {
+                if (!cancelled)
+                    setLoading(false);
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [api]);
+    if (loading)
+        return React.createElement(KgLoad, { flex: true });
+    if (err || !payload)
+        return React.createElement(KgErr, { msg: err || '无数据', label: "\u4EEA\u8868\u76D8\u52A0\u8F7D\u5931\u8D25" });
+    const { st, stats, extra } = payload;
+    const rate = stats.rate;
+    const rc = rate >= 80 ? '#10b981' : rate >= 60 ? '#6366f1' : rate >= 40 ? '#f59e0b' : '#ef4444';
+    return (React.createElement("div", null,
+        React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: 12, marginBottom: 14 } },
+            React.createElement(Stat, { v: `${st.repos.ready}/${st.repos.total}`, l: "\u8D44\u6E90\u4ED3\u5E93", color: "#6366f1" }),
+            React.createElement(Stat, { v: stats.answered, l: "\u7D2F\u8BA1\u7B54\u9898", color: "#10b981" }),
+            React.createElement(Stat, { v: rate + '%', l: "\u603B\u4F53\u6B63\u786E\u7387", color: rc }),
+            React.createElement("button", { className: "kg-navbtn", onClick: () => onGo && onGo('plan'), title: "\u67E5\u770B 30 \u5929\u8BA1\u5212", style: { padding: 0, border: 0, background: 'none' } },
+                React.createElement(Stat, { v: 'D' + (stats.day || 1), l: "\u8BA1\u5212\u8FDB\u5EA6\u65E5 \u2197", color: "#f59e0b" })),
+            stats.streak > 1 ? React.createElement(Stat, { v: '🔥×' + stats.streak, l: "\u8FDE\u7EED\u5B66\u4E60", color: "#ef4444" }) : null),
+        React.createElement(Card, { title: "\uD83C\uDFAF \u6A21\u5757\u638C\u63E1\u5EA6\uFF08\u6B63\u786E\u7387\u00D7\u7F6E\u4FE1\uFF09" },
+            entries(stats.mastery || {}).sort((a, b) => a[1].mastery - b[1].mastery).map(([m, s]) => React.createElement("div", { key: m, style: { marginBottom: 10 } },
+                React.createElement("div", { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, marginBottom: 4 } },
+                    React.createElement("span", null, m),
+                    React.createElement("span", { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                        React.createElement("span", { style: { color: 'var(--text-muted)' } }, `${s.answered}题 · ${s.rate}% · 掌握${s.mastery}`),
+                        React.createElement("button", { className: "kg-navbtn", onClick: () => onGo && onGo('practice', { module: m }), style: { fontSize: 10.5, padding: '2px 8px' } }, '去练 ›'))),
+                React.createElement(Bar, { pct: s.mastery, color: s.mastery >= 80 ? 'linear-gradient(135deg,#10b981,#34d399)' : s.mastery < 50 ? 'linear-gradient(135deg,#f59e0b,#fbbf24)' : undefined }))),
+            !Object.keys(stats.mastery || {}).length && React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)' } },
+                '暂无数据 — ',
+                onGo
+                    ? React.createElement("button", { className: "kg-navbtn", onClick: () => onGo('practice'), style: { fontSize: 11, padding: '3px 10px' } }, "\u53BB\u300C\u270F\uFE0F \u5237\u9898\u300D\u5F00\u7EC3 \u203A")
+                    : '去「✏️ 刷题」开练')),
+        extra ? React.createElement(Card, { title: "\uD83D\uDCDA \u8D44\u6E90\u603B\u89C8" },
+            React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 10 } },
+                React.createElement(Stat, { v: extra.paperTotal || 0, l: "\u771F\u9898\u5377\u603B\u6570", color: "#6366f1" }),
+                React.createElement(Stat, { v: extra.essayPapers || 0, l: "\u7533\u8BBA\u5957\u5377", color: "#8b5cf6" }),
+                React.createElement(Stat, { v: extra.xingcePapers || 0, l: "\u884C\u6D4B\u5957\u5377", color: "#0ea5e9" }),
+                React.createElement(Stat, { v: (extra.essayCount || 0), l: "\u7533\u8BBA\u5DF2\u7EC3", color: "#10b981" }),
+                React.createElement(Stat, { v: (extra.avgEssay || 0) + '%', l: "\u7533\u8BBA\u5747\u5206\u7387", color: "#f59e0b" }),
+                React.createElement(Stat, { v: (extra.examCount || 0), l: "\u6A21\u8003\u573A\u6B21", color: "#ef4444" }),
+                React.createElement(Stat, { v: (extra.avgExam || 0) + '%', l: "\u6A21\u8003\u5747\u5206\u7387", color: "#14b8a6" }),
+                React.createElement(Stat, { v: (stats.wrong && stats.wrong.open) || 0, l: "\u5F85\u6D88\u706D\u9519\u9898", color: "#dc2626" }))) : null));
+}
+export function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs, initialKadian = '', initialCategory = '' }) {
+    const MODULES = ['判断推理', '言语理解与表达', '数量关系', '资料分析', '常识判断', '政治理论'];
+    /**
+     * cycle-66（用户要求「改为每次固定几道答题卷」）：一轮练习 = 固定 N 题的一张卷。
+     * SRS 回炉与随机抽题**同一口径**（都抽 N 题），差别只在「怎么选这 N 题」。
+     * N=10：一次坐下能做完，又不至于每题都要回模块页重开。
+     */
+    const PAPER_SIZE = 10;
+    const [module, setModule] = React.useState(initialModule || '');
+    // cycle-49：initialSrs 显式传入时以其为准（undefined → 保留默认 true）。
+    // 修复 wrongbook 传 {srs:1} 但此处恒 true 的死参——用户切随机后从错题本跳回，
+    // 现在能强制回到 SRS 回炉态。
+    const [srs, setSrs] = React.useState(initialSrs === undefined ? true : !!initialSrs);
+    const [q, setQ] = React.useState(null);
+    const [sel, setSel] = React.useState(null);
+    const [result, setResult] = React.useState(null);
+    const [busy, setBusy] = React.useState(false);
+    const [stat, setStat] = React.useState({ done: 0, right: 0 });
+    // cycle-15：专项刷题记忆（上次练到 xx 的 xx 题；hook 数恒定，R9）
+    const { data: memData, loaded: memLoaded, save: memSave } = useKgMem(api, 'practice');
+    const [memOff, setMemOff] = React.useState(false);
+    const remember = (question, mod) => { if (question)
+        memSave({ module: mod || module || '', question }); };
+    const queueRef = React.useRef([]); // 单一数据源：剩余题队列
+    const [queueLen, setQueueLen] = React.useState(0);
+    /** cycle-66：本卷固定题数（抽题时确定；答完即交卷，不自动续抽） */
+    const [paperTotal, setPaperTotal] = React.useState(0);
+    // ── 补丁：卷计时（限时 + 暂停 + 超时判 0）──
+    const [leftSec, setLeftSec] = React.useState(0);
+    const [limitSec, setLimitSec] = React.useState(0);
+    const [paused, setPaused] = React.useState(false);
+    const [timeUp, setTimeUp] = React.useState(false);
+    const [overdueMsg, setOverdueMsg] = React.useState(null);
+    const [draining, setDraining] = React.useState(false);
+    // 开表旗标：openPaper 置位。补判 effect 只认它——挡住「setQ 已 commit 而 openPaper 尚未 commit」
+    // 的瞬态（left=0 且 q=true），避免开卷瞬间误触发超时补判。
+    const openPaper = (n, mode) => {
+        const lim = kgPaperLimitSec(n, mode);
+        setLimitSec(lim);
+        setLeftSec(lim);
+        setPaused(false);
+        setTimeUp(false);
+        setOverdueMsg(null);
+    };
+    // 计时器（考试中=有卷、未暂停、当前题未判分揭示、不在补判流程）
+    React.useEffect(() => {
+        if (!q || paused || draining || !limitSec)
+            return;
+        const t = setInterval(() => {
+            setLeftSec((v) => {
+                if (v <= 1) {
+                    clearInterval(t);
+                    drainRemaining();
+                    return 0;
+                }
+                return v - 1;
+            });
+        }, 1000);
+        return () => clearInterval(t);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [q, paused, draining, limitSec]);
+    // 归零补判：显式事件驱动（interval tick v<=1 时调用），不靠 leftSec==0 的 effect 监听——
+    // React 会把 openPaper 的 setLimitSec/setLeftSec 拆成两次 commit（limit 先到、left 后到），
+    // 瞬态 left=0 会误触发超时补判（离线测试抓到的真 bug）。
+    const drainRemaining = async () => {
+        setDraining(true);
+        try {
+            const rest = queueRef.current.slice();
+            const first = rest[0] || null;
+            if (first) {
+                await kgSubmitBlank(api, first);
+            }
+            for (const rq of rest.slice(1)) {
+                await kgSubmitBlank(api, rq);
+            }
+            setOverdueMsg({ total: paperTotal, missed: paperTotal - stat.done });
+        }
+        finally {
+            setDraining(false);
+            setTimeUp(true);
+        }
+    };
+    const takeNext = () => {
+        const rest = queueRef.current.slice(1);
+        queueRef.current = rest;
+        setQueueLen(rest.length);
+        setQ(rest[0] || null);
+        setSel(null);
+        setResult(null);
+        remember(rest[0], module); // cycle-15：翻题即记忆（写「上次练到」）
+    };
+    const draw = React.useCallback(async (mod, useSrs, cat) => {
+        /**
+         * cycle-66：`draw` 现在语义 = **开一张新卷**（固定 N 题）。
+         * 原实现开头有「队列还有题 → takeNext() 复用」，那会让「再来一张」变成「下一题」，
+         * 用户永远开不了新卷。卷内前进由 `takeNext` 单独负责（见「下一题 →」按钮）。
+         */
+        // cycle-46（用户确认项②·抽题器收敛）：practice 切到**纯池端点** /api/pool/questions
+        //（分层配额 L0 材料组/L1 带图/L2 五维/L3 普通——确定性保障），替代旧 /api/questions
+        //（池优先+目录回落双轨）。形状实测：池对象是旧对象超集且同形字段全兼容，
+        // SRS 回炉语义由前端 useSrs 走 /api/questions?sort=srs 保留（池端点无错题本语义）。
+        //
+        // cycle-66（用户要求「改为每次固定几道答题卷」）：抽题即**一张固定 N 题的答题卷**，
+        // SRS 与随机抽题同一口径（都走下面同一个 count）。答完这张卷的最后一题 → 提示交卷/再抽一张，
+        // 不再「答完一题自动续抽」——那样用户永远不知道这一轮有多少题、什么时候算结束。
+        // N 取 10：一次坐下能做完，又不至于每题都要重新点「开始」。
+        //
+        // cycle-67（用户报「点细分题型没跳到刷题页」）：新增 `cat` 参数——按**题型**刷题。
+        // 专题-行测频道的细分题型（片段阅读/法律常识/逻辑判断…）现在直接落到本视图，
+        // 带 category 抽一张该题型的卷（而不是把用户丢进「统一题库」的检索页）。
+        const catQ = cat ? '&category=' + encodeURIComponent(cat) : '';
+        const url = useSrs
+            ? '/questions?module=' + encodeURIComponent(mod || '判断推理') + '&count=' + PAPER_SIZE + '&sort=srs'
+            : '/pool/questions?module=' + encodeURIComponent(mod || '判断推理') + '&count=' + PAPER_SIZE + catQ;
+        const data = await api(url);
+        const list = data.questions || [];
+        if (!list.length) {
+            queueRef.current = [];
+            setPaperTotal(0);
+            setQueueLen(0);
+            setQ(null);
+            return;
+        }
+        queueRef.current = list;
+        // 本卷总题数（答题卡分母 + 「已答 x/N」进度口径）
+        setPaperTotal(list.length);
+        setQueueLen(list.length - 1);
+        setQ(list[0]);
+        setSel(null);
+        setResult(null);
+        openPaper(list.length, useSrs ? 'srs' : 'random'); // 补丁：开卷即开表
+        remember(list[0], mod); // cycle-15：抽题即记忆
+    }, [api]);
+    // v1.7.1：从专题入口带 initialModule 进来时自动抽题（无需再点模块）
+    const bootRef = React.useRef(false);
+    React.useEffect(() => {
+        if (bootRef.current || !initialModule)
+            return;
+        bootRef.current = true;
+        draw(initialModule, true);
+    }, [initialModule, draw]);
+    /**
+     * cycle-67（用户报「点细分题型没跳到刷题页」）：`initialCategory` 深链——
+     * 专题-行测频道的细分题型（片段阅读/法律常识/逻辑判断…）点进来**直接开一张该题型的卷**。
+     *
+     * 与 initialModule 的差异：模块是「六大模块之一」（判断推理），题型是更细的
+     * category（片段阅读属于「言语理解与表达」模块）。两者可同时给出——此时
+     * module 用于卷头展示、category 用于精确抽题。
+     */
+    const bootCatRef = React.useRef(false);
+    React.useEffect(() => {
+        const cat0 = String(initialCategory || '').trim();
+        if (bootCatRef.current || !cat0)
+            return;
+        bootCatRef.current = true;
+        /**
+         * ⚠️ 必须同时置 `module`：模块选择页的判据是 `if (!module)`（见下方渲染分支），
+         * 只设 category 而 module 仍为空 → 页面停在「选择练习模块」，
+         * 用户点题型后看到的是模块列表（**这正是用户报「没跳转到刷题页面」的直接原因**）。
+         * 题型归属模块的映射与后端池口径一致（片段阅读/逻辑填空→言语，图形推理→判断分析…）。
+         */
+        const CAT_MODULE = {
+            图形推理: '判断推理', 逻辑判断: '判断推理', 定义判断: '判断推理', 类比推理: '判断推理',
+            逻辑填空: '言语理解与表达', 片段阅读: '言语理解与表达', 语句表达: '言语理解与表达',
+            数学运算: '数量关系', 资料分析: '资料分析',
+            常识判断: '常识判断', 人文常识: '常识判断', 科技常识: '常识判断',
+            法律常识: '常识判断', 政治常识: '常识判断', 思维策略: '数量关系',
+        };
+        const m0 = initialModule || CAT_MODULE[cat0] || '判断推理';
+        setModule(m0);
+        // 有 category 时用「随机」而非 SRS（题型精练语义，不掺错题回炉的到期队列）
+        draw(m0, false, cat0);
+    }, [initialCategory, initialModule, draw]);
+    /**
+     * cycle-63：`initialKadian` 深链——「🗄 统一题库 → 练此知识点」直接跳到刷题页并按考点抽题。
+     *
+     * 背景：这条深链原指向已删除的「深度题库」分区（其视图带 initialKadian 能力）。
+     * 分区删除后深链不能失效 → 能力下沉到 practice：挂载即调 /api/pool/by-kadian 取一题。
+     * 与 practice 常规抽题的区别：按 kadian 精确命中（不是模块加权），且不排队（单题精练）。
+     */
+    const kadBootRef = React.useRef(false);
+    React.useEffect(() => {
+        if (kadBootRef.current || !initialKadian)
+            return;
+        kadBootRef.current = true;
+        let cancelled = false;
+        (async () => {
+            try {
+                const d = await api('/pool/by-kadian?kadian=' + encodeURIComponent(initialKadian) + '&count=1');
+                if (cancelled)
+                    return;
+                const dq = (d.questions || [])[0] || null;
+                queueRef.current = dq ? [dq] : [];
+                setQueueLen(0);
+                setQ(dq);
+                setSel(null);
+                setResult(null);
+                if (dq)
+                    remember(dq, dq.module || '');
+            }
+            catch { /* 网络失败降级为常规抽题（下方 effect 会跑） */ }
+        })();
+        return () => { cancelled = true; };
+    }, [api, initialKadian, remember]);
+    const submit = async () => {
+        if (!q || !sel || busy)
+            return;
+        setBusy(true);
+        try {
+            const r = await api('/check', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ question: q, answer: sel }),
+            });
+            setResult(r);
+            setStat((st) => ({ done: st.done + 1, right: st.right + (r.isCorrect ? 1 : 0) }));
+        }
+        finally {
+            setBusy(false);
+        }
+    };
+    // 模块选择面板
+    if (!module) {
+        return (React.createElement("div", null,
+            (!initialModule && memLoaded && memData && memData.question && !memOff)
+                ? React.createElement(KgMemBanner, { key: 'kgmem-practice', data: memData, text: '上次练到「' + (memData.module || '未记录模块') + '」· ' + String((memData.question && memData.question.stem) || '').slice(0, 26) + '…', onResume: () => {
+                        const mq = memData.question;
+                        setModule(memData.module || '判断推理');
+                        queueRef.current = [mq]; // 恢复队列=只含上次那题，「下一题」走正常抽题
+                        setQueueLen(0);
+                        setQ(mq);
+                        setSel(null);
+                        setResult(null);
+                    }, onDismiss: () => setMemOff(true) })
+                : null,
+            React.createElement(Card, { title: "\u270F\uFE0F \u9009\u62E9\u7EC3\u4E60\u6A21\u5757" },
+                React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 14, flexWrap: 'wrap' } },
+                    React.createElement("button", { style: { ...KV_BTN, ...(srs ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => setSrs(true) }, '🧠 SRS 智能（错题回炉优先）'),
+                    React.createElement("button", { style: { ...KV_BTN, ...(!srs ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => setSrs(false) }, '🎲 随机抽题')),
+                React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 10 } }, MODULES.map(m2 => React.createElement("div", { key: m2, style: { border: '1.5px solid rgba(148,163,184,.25)', borderRadius: 12, padding: 14, cursor: 'pointer', textAlign: 'center' }, onClick: () => { setModule(m2); queueRef.current = []; setQueueLen(0); draw(m2, srs); } },
+                    React.createElement("div", { style: { fontWeight: 800, fontSize: 13.5 } }, m2),
+                    React.createElement("div", { style: { fontSize: 11, color: 'var(--text-muted)', marginTop: 4 } }, '点击开始'))))),
+            stat.done > 0 ? React.createElement(Card, { title: "\u672C\u6B21\u7EC3\u4E60" },
+                React.createElement("div", { style: { fontSize: 13 } }, '已答 ' + stat.done + ' 题 · 正确 ' + stat.right + ' 题 · 正确率 ' + Math.round(stat.right / stat.done * 100) + '%')) : null));
+    }
+    // 题目为空
+    if (!q) {
+        return (React.createElement("div", null,
+            React.createElement("div", { style: { display: 'flex', gap: 8, marginBottom: 12 } },
+                React.createElement("button", { style: KV_BTN, onClick: () => setModule('') }, '← 换模块')),
+            React.createElement(KgEmpty, { text: "\u8BE5\u6A21\u5757\u6682\u65E0\u9898\u76EE\uFF0C\u8BD5\u8BD5\u5176\u4ED6\u6A21\u5757", pad: 40 })));
+    }
+    const answered = !!result;
+    const correct = answered && result.isCorrect;
+    // cycle-21（issue #1 用户旅程）：上游数据形态限制——2728 道图形推理题的选项
+    // 在数据源里就是纯字母 A/B/C/D（选项图未随上游收录）。选项为纯字母时：
+    // · 题干带图 或 题型是图形推理 → 选项图缺失提示（图形推理选项必然是图，不依赖 stem 占位）
+    // · 旧错题回炉（图片修复前入库，stem 已被旧解析剥图）→ 历史数据提示
+    // cycle-22：选项占位计数——含 kgimg:// 的选项不算「纯字母」（选项配图已恢复，不再误报降级提示）
+    const optsVals = entries(q.options || {}).map(([L, t]) => String(t || '').trim());
+    const optImgCount = optsVals.filter(v => v.includes('kgimg://')).length;
+    const lettersOnly = optsVals.length >= 4 && optsVals.every(v => /^[A-D]$/.test(v));
+    const stemHasImg = String(q.stem || '').includes('kgimg://');
+    const isTuxingType = /图形推理/.test(String(q.type || '')) && lettersOnly;
+    const legacyNoImg = !stemHasImg && /上图|如图|统计图|所示/.test(String(q.stem || ''));
+    return (React.createElement("div", { style: { maxWidth: 780 } },
+        React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
+            React.createElement("button", { style: KV_BTN, onClick: () => setModule('') }, '← 模块'),
+            React.createElement("span", { style: KV_TAG }, q.module || module),
+            q.type ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, q.type) : null,
+            q.fromWrongBook ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(239,68,68,.12)', color: '#ef4444' } }, '📕 错题回炉·箱' + q.box) : null,
+            React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-muted)' } }, '本次 ' + stat.done + ' 题 · 对 ' + stat.right),
+            React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-faint)' } }, '第 ' + Math.max(1, paperTotal - queueLen) + '/' + (paperTotal || queueLen + 1) + ' 题')),
+        React.createElement(QwZoomHost, { children: React.createElement(QwPaperMode, { mode: "practice", questions: [
+                    ...queueRef.current.map((x) => ({
+                        no: x.number, score: x.score, type: x.type, module: x.module || module,
+                        source: x.source, exam: x.exam, year: x.year, region: x.region, paperFile: x.paperFile,
+                        stem: x.stem, options: x.options, answer: x.correctAnswer || x.answer, analysis: x.analysis,
+                        groupMaterial: x.groupMaterial || '',
+                        groupMaterialNo: x.groupMaterialNo || 0,
+                        // cycle-43（评审修复 issue #5 后果③）：透传五维标注——API 已供 dims、
+                        // 共享卡 QwQuestionCard 已消费 q.dims，但本处组装练习卡时漏传 → 五维块不渲染。
+                        dims: x.dims,
+                    })),
+                ], current: 0, onJump: (i) => {
+                    // 跳转 = 重排队列头（保持既有 takeNext 单一数据源语义；i>0 时把前面的题移到队尾循环）
+                    const arr = queueRef.current.slice();
+                    if (i > 0 && i < arr.length) {
+                        const head = arr.splice(0, i);
+                        arr.push(...head);
+                        queueRef.current = arr;
+                        setQueueLen(arr.length - 1);
+                    }
+                    const nq = arr[0] || null;
+                    setQ(nq);
+                    setSel(null);
+                    setResult(null);
+                    remember(nq, module);
+                }, paperMeta: { subject: q.module || module }, selected: sel, right: result ? (result.correctAnswer || result.answer || q.correctAnswer) : undefined, revealed: !!result, disabled: !!result, onSelect: (L) => { if (!result)
+                    setSel(L); } }) }),
+        (lettersOnly && (stemHasImg || isTuxingType))
+            ? React.createElement("div", { style: { fontSize: 11.5, color: '#b45309', background: 'rgba(245,158,11,.08)', border: '1px solid rgba(245,158,11,.25)', borderRadius: 9, padding: '7px 10px', marginTop: 8 } }, optImgCount > 0
+                ? 'ℹ 该题选项配图已在题库数据源中收录 ' + optImgCount + ' 个，其余选项为纯字母——请结合题干图与解析推理作答。'
+                : 'ℹ 该题四个选项在题库数据源中为纯字母（选项配图未随上游收录）——请结合题干图与解析推理作答。')
+            : null,
+        legacyNoImg && !lettersOnly
+            ? React.createElement("div", { style: { fontSize: 11.5, color: 'var(--text-muted)', background: 'rgba(148,163,184,.08)', border: '1px dashed rgba(148,163,184,.3)', borderRadius: 9, padding: '7px 10px', marginTop: 8 } }, 'ℹ 该题引用了图表但题干未携带配图（修复前入库的历史错题，或原文即文字题）——可到「📚 真题卷」查看原卷完整配图。')
+            : null,
+        React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, flexWrap: 'wrap' } },
+            React.createElement("span", { style: { fontFamily: 'monospace', fontSize: 13.5, fontWeight: 800, color: leftSec <= 60 && !timeUp ? '#ef4444' : timeUp ? '#f59e0b' : 'var(--text-primary,#0f172a)' } }, timeUp ? '⏰ 时间到' : '⏱ ' + kgFormatClock(leftSec) + ' / ' + kgFormatClock(limitSec)),
+            !answered && !timeUp ? React.createElement("button", { style: KV_BTN, disabled: draining, onClick: () => setPaused((p) => !p) }, paused ? '▶ 继续' : '⏸ 暂停') : null,
+            React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, '限时 ' + Math.round(limitSec / 60) + ' 分钟（' + (srs ? 'SRS 卷 60s/题' : '55s/题') + '）· 超时未答题判 0 分')),
+        timeUp ? React.createElement(Card, { title: '⏰ 时间到 · 本卷结算' },
+            React.createElement("div", { style: { fontSize: 12.5, lineHeight: 1.7 } },
+                overdueMsg ? React.createElement("div", null,
+                    '限时 ' + kgFormatClock(limitSec) + ' 已用完：已答 ' + stat.done + '/' + paperTotal + ' 题，未答 ' + overdueMsg.missed + ' 题已按 0 分计（错题进入错题本）。') : null,
+                React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 10 } },
+                    React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => draw(module, srs) }, '再来一张'),
+                    React.createElement("button", { style: KV_BTN, onClick: () => { setModule(''); setTimeUp(false); setQ(null); } }, '回模块页')))) : null,
+        !answered ? (sel ? React.createElement("button", { className: "kg-navbtn on", disabled: busy, style: { marginTop: 6, padding: '9px 22px', borderRadius: 10 }, onClick: submit }, busy ? '判分中…' : '✅ 提交判分') : React.createElement("div", { style: { fontSize: 11.5, color: 'var(--text-faint)', marginTop: 6 } }, '选择一个选项后提交')) : null,
+        answered ? React.createElement(Card, { title: correct ? '✅ 回答正确' : '❌ 回答错误' },
+            React.createElement("div", { style: { display: 'flex', gap: 10, marginBottom: 10, fontSize: 12.5, flexWrap: 'wrap' } },
+                React.createElement("span", { style: { color: correct ? '#10b981' : '#ef4444', fontWeight: 700 } }, '你的答案 ' + sel),
+                React.createElement("span", { style: { color: '#10b981', fontWeight: 700 } }, '正确答案 ' + q.correctAnswer),
+                result.wrongEvent ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.12)', color: '#6366f1' } }, result.wrongEvent.type === 'mastered' ? '🎉 错题已掌握' : result.wrongEvent.type === 'promoted' ? '⬆ 升箱至 ' + result.wrongEvent.box : '📕 已入错题本') : null),
+            !q.analysis ? React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)' } }, '该题无解析') : null,
+            React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 14 } },
+                queueLen > 0
+                    ? React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => takeNext() }, '下一题 →')
+                    : React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => draw(module, srs) }, '✅ 本卷已答完 · 再来一张'),
+                React.createElement("button", { style: KV_BTN, onClick: () => { setSel(null); setResult(null); } }, '重答本题'),
+                onGoWrongbook ? React.createElement("button", { style: KV_BTN, onClick: onGoWrongbook }, '去错题本') : null),
+            queueLen === 0 ? React.createElement("div", { style: { marginTop: 10, padding: '8px 12px', background: 'rgba(16,185,129,.1)', borderRadius: 8, fontSize: 12, color: '#059669' } }, '🎉 本卷（' + paperTotal + ' 题）已完成：答对 ' + stat.right + '/' + stat.done + ' 题' + (stat.done > stat.right ? '，错题已入错题本' : '')) : null) : null));
+}
+function KgHistoryImport({ api }) {
+    const [kw, setHikw] = React.useState('');
+    const [results, setHiResults] = React.useState(null); // 搜索结果
+    const [picks, setHiPicks] = React.useState({}); // sig → {question, result}
+    const [srcNote, setHiSrc] = React.useState(''); // 书名/页码（可选）
+    const [happenedAt, setHiDate] = React.useState(''); // 原始作答日期（可选）
+    const [msg, setHiMsg] = React.useState(null); // {ok, text}
+    const [batches, setHiBatches] = React.useState(null);
+    const [busy, setHiBusy] = React.useState(false);
+    const loadBatches = React.useCallback(() => {
+        api('/history/batches').then((d) => setHiBatches(d)).catch(() => setHiBatches(null));
+    }, [api]);
+    React.useEffect(() => { loadBatches(); }, [loadBatches]);
+    const doSearch = async () => {
+        if (!kw.trim())
+            return;
+        setHiBusy(true);
+        try {
+            const d = await api('/history/search?q=' + encodeURIComponent(kw.trim()) + '&limit=12');
+            setHiResults(d && d.list ? d : { list: [] });
+            setHiPicks({});
+        }
+        catch (e) {
+            setHiMsg({ ok: false, text: '搜索失败: ' + ((e && e.message) || e) });
+        }
+        finally {
+            setHiBusy(false);
+        }
+    };
+    const pick = (item, result) => {
+        setHiPicks((p) => {
+            const next = Object.assign({}, p);
+            if (result === 'none')
+                delete next[item.contentSig];
+            else
+                next[item.contentSig] = { question: item, result, contentSig: item.contentSig };
+            return next;
+        });
+    };
+    const submit = async () => {
+        const list = Object.values(picks);
+        if (!list.length) {
+            setHiMsg({ ok: false, text: '先在候选里标记对/错' });
+            return;
+        }
+        setHiBusy(true);
+        try {
+            const entries = list.map((x) => ({
+                contentSig: x.contentSig, question: x.question, result: x.result,
+                source: srcNote.trim() || null, happenedAt: happenedAt || null,
+            }));
+            const r = await api('/history/entries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entries, source: srcNote.trim() || null }) });
+            if (r && r.error) {
+                setHiMsg({ ok: false, text: r.error });
+            }
+            else {
+                setHiMsg({ ok: true, text: '已补录 ' + r.accepted + ' 题（批次 ' + String(r.batchId || '').slice(0, 12) + '）'
+                        + (r.conflicts && r.conflicts.length ? ' · 冲突跳过 ' + r.conflicts.length + ' 题' : '')
+                        + (r.rejected && r.rejected.length ? ' · 无效 ' + r.rejected.length + ' 题' : '')
+                        + ' · 错题已进错题本（历史练习不计入今日新刷）' });
+                setHiPicks({});
+                setHiResults(null);
+                setHikw('');
+                setHiSrc('');
+                setHiDate('');
+                loadBatches();
+            }
+        }
+        catch (e) {
+            setHiMsg({ ok: false, text: '补录失败: ' + ((e && e.message) || e) });
+        }
+        finally {
+            setHiBusy(false);
+        }
+    };
+    const undoBatch = async (id) => {
+        setHiBusy(true);
+        try {
+            const r = await api('/history/undo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ batchId: id }) });
+            setHiMsg(r && r.error ? { ok: false, text: r.error } : { ok: true, text: '已撤销批次：移除 ' + (r.removedHistory || 0) + ' 条历史 + ' + (r.removedWrong || 0) + ' 条错题' });
+            loadBatches();
+        }
+        catch (e) {
+            setHiMsg({ ok: false, text: '撤销失败: ' + ((e && e.message) || e) });
+        }
+        finally {
+            setHiBusy(false);
+        }
+    };
+    const pickList = Object.values(picks);
+    return (React.createElement(Card, { title: "\uD83D\uDCE5 \u7EB8\u8D28\u5237\u9898\u8865\u5F55\uFF08\u628A\u7EB8\u4E0A\u7684\u5BF9\u9519\u8BB0\u8FDB\u7CFB\u7EDF\uFF09" },
+        React.createElement("div", { style: { fontSize: 11, color: 'var(--text-muted)', marginBottom: 8 } }, '① 输入题干关键词搜现有题库 → ② 核对候选（题干/选项/来源）→ ③ 标记 已做对/已做错/结果未知 → ④ 保存（错题自动进错题本，同批次可撤销）。原始日期未知可留空。'),
+        React.createElement("div", { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 } },
+            React.createElement("input", { value: kw, onChange: (e) => setHikw(e.target.value), onKeyDown: (e) => { if (e.key === 'Enter')
+                    doSearch(); }, placeholder: "\u9898\u5E72\u5173\u952E\u8BCD\uFF0C\u5982\u300C\u6797\u4EA7\u54C1\u51FA\u53E3\u300D\u300C\u6A21\u6001\u547D\u9898\u300D", style: { flex: '1 1 260px', padding: '7px 11px', borderRadius: 9, border: '1.5px solid rgba(148,163,184,.35)', fontSize: 12, fontFamily: 'inherit', background: 'var(--surface-card,#fff)', color: 'var(--text-primary,#0f172a)' } }),
+            React.createElement("button", { style: { ...KV_BTN, padding: '7px 14px' }, onClick: doSearch, disabled: busy }, busy ? '…' : '🔍 搜索候选')),
+        results ? React.createElement("div", { style: { marginBottom: 8 } }, results.list && results.list.length
+            ? results.list.map((it) => {
+                const picked = picks[it.contentSig];
+                const stemPlain = String(it.stem || '').slice(0, 110);
+                return (React.createElement("div", { key: it.contentSig, style: { border: '1.5px solid ' + (picked ? '#6366f1' : 'rgba(148,163,184,.25)'), borderRadius: 10, padding: '9px 11px', marginBottom: 6, background: picked ? 'rgba(99,102,241,.05)' : 'transparent' } },
+                    React.createElement("div", { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 } },
+                        React.createElement("span", { style: KV_TAG }, it.module || ''),
+                        it.matchSource ? React.createElement("span", { style: { ...KV_TAG, fontSize: 9.5 } }, it.matchSource === 'naoku' ? '深度题库' : '真题库') : null,
+                        it.year ? React.createElement("span", { style: { ...KV_TAG, fontSize: 9.5 } }, String(it.year)) : null,
+                        picked ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.12)', color: '#4338ca', fontSize: 9.5 } }, '已标记: ' + (picked.result === 'right' ? '做对' : picked.result === 'wrong' ? '做错' : '结果未知')) : null),
+                    React.createElement("div", { style: { fontSize: 12, lineHeight: 1.6 } }, stemPlain + (String(it.stem || '').length > 110 ? '…' : '')),
+                    React.createElement("div", { style: { display: 'flex', gap: 5, marginTop: 6, flexWrap: 'wrap' } },
+                        React.createElement("button", { style: { ...KV_BTN, fontSize: 10.5, ...(picked && picked.result === 'right' ? { background: 'rgba(16,185,129,.14)', color: '#059669', borderColor: '#10b981' } : {}) }, onClick: () => pick(it, 'right') }, '✓ 已做对'),
+                        React.createElement("button", { style: { ...KV_BTN, fontSize: 10.5, ...(picked && picked.result === 'wrong' ? { background: 'rgba(239,68,68,.14)', color: '#dc2626', borderColor: '#ef4444' } : {}) }, onClick: () => pick(it, 'wrong') }, '✗ 已做错'),
+                        React.createElement("button", { style: { ...KV_BTN, fontSize: 10.5, ...(picked && picked.result === 'unknown' ? { background: 'rgba(245,158,11,.14)', color: '#b45309', borderColor: '#f59e0b' } : {}) }, onClick: () => pick(it, 'unknown') }, '? 结果未知'))));
+            })
+            : React.createElement("div", { style: { fontSize: 12, color: 'var(--text-faint)', padding: '10px 0' } }, '未找到含该关键词的题目——换个更短的关键词试试')) : null,
+        pickList.length ? React.createElement("div", { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', padding: '8px 10px', borderRadius: 10, background: 'rgba(99,102,241,.06)', border: '1px solid rgba(99,102,241,.18)' } },
+            React.createElement("span", { style: { fontSize: 11.5, fontWeight: 700, color: '#4338ca' } }, '待补录 ' + pickList.length + ' 题'),
+            React.createElement("input", { value: srcNote, onChange: (e) => setHiSrc(e.target.value), placeholder: "\u7EB8\u8D28\u6765\u6E90\uFF08\u4E66\u540D\u00B7\u9875\u7801\uFF0C\u53EF\u9009\uFF09", style: { flex: '1 1 180px', padding: '5px 9px', borderRadius: 8, border: '1px solid rgba(148,163,184,.3)', fontSize: 11, fontFamily: 'inherit', background: 'var(--surface-card,#fff)', color: 'var(--text-primary,#0f172a)' } }),
+            React.createElement("input", { value: happenedAt, onChange: (e) => setHiDate(e.target.value), placeholder: "\u539F\u59CB\u4F5C\u7B54\u65E5\u671F YYYY-MM-DD\uFF08\u53EF\u9009\uFF09", style: { flex: '1 1 180px', padding: '5px 9px', borderRadius: 8, border: '1px solid rgba(148,163,184,.3)', fontSize: 11, fontFamily: 'inherit', background: 'var(--surface-card,#fff)', color: 'var(--text-primary,#0f172a)' } }),
+            React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, fontWeight: 700, padding: '6px 14px' }, onClick: submit, disabled: busy }, busy ? '保存中…' : '💾 保存补录')) : null,
+        msg ? React.createElement("div", { style: { fontSize: 11.5, marginTop: 8, color: msg.ok ? '#059669' : '#dc2626' } }, (msg.ok ? '✓ ' : '⚠ ') + msg.text) : null,
+        batches && batches.importedTotal > 0
+            ? React.createElement("div", { style: { marginTop: 10, borderTop: '1px dashed rgba(148,163,184,.2)', paddingTop: 8 } },
+                React.createElement("div", { style: { fontSize: 11, color: 'var(--text-muted)', marginBottom: 5 } }, '累计补录 ' + batches.importedTotal + ' 题 · 近 ' + (batches.batches || []).length + ' 批（可撤销窗口 30 批）'),
+                (batches.batches || []).slice(0, 5).map((b) => React.createElement("div", { key: b.batchId, style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 10.5, color: 'var(--text-muted)', padding: '2px 0' } },
+                    React.createElement("span", { style: { fontFamily: 'monospace' } }, String(b.batchId).slice(0, 14)),
+                    React.createElement("span", null, b.count + ' 题'),
+                    b.source ? React.createElement("span", null, '· ' + String(b.source).slice(0, 24)) : null,
+                    React.createElement("button", { style: { ...KV_BTN, fontSize: 9.5, marginLeft: 'auto', color: '#dc2626', borderColor: 'rgba(239,68,68,.4)' }, onClick: () => undoBatch(b.batchId), disabled: busy }, '↩ 撤销此批'))))
+            : null));
+}
+/**
+ * NativeWrongbookView — 错题本工作台（cycle-33 issue#3 完善重写）
+ * 新增：① 模块/状态筛选条 ② 「SRS 回炉」跳刷题（srs=1 直达回炉抽题）
+ *       ③ 内嵌纸质补录卡（KgHistoryImport 复用——用户收「错题已进错题本」提示后
+ *          回错题本能直接再补录，不再要去深度题库页找入口）④ 条目展开全文。
+ * 保留：统计双卡 / SRS 箱位 / 出处标签 / mastered 灰化（cycle-21 形态不变）。
+ */
+export function NativeWrongbookView({ api, onGoPractice }) {
+    const [wb, setWb] = React.useState(null);
+    const [err, setErr] = React.useState(null);
+    const [loading, setLoading] = React.useState(true);
+    const [modFilter, setModFilter] = React.useState('');
+    const [stateFilter, setStateFilter] = React.useState('all');
+    const [expanded, setExpanded] = React.useState({}); // sig → 展开全文
+    const [importOpen, setImportOpen] = React.useState(false);
+    React.useEffect(() => {
+        let cancelled = false;
+        setLoading(true);
+        api('/wrong')
+            .then((d) => { if (!cancelled) {
+            setWb(d);
+            setErr(null);
+        } })
+            .catch((e) => { if (!cancelled)
+            setErr(String((e && e.message) || e)); })
+            .finally(() => { if (!cancelled)
+            setLoading(false); });
+        return () => { cancelled = true; };
+    }, [api]);
+    if (loading)
+        return React.createElement(KgLoad, { flex: true });
+    if (err || !wb)
+        return React.createElement(KgErr, { msg: err || '无数据', label: "\u9519\u9898\u672C\u52A0\u8F7D\u5931\u8D25" });
+    const { wrong, summary } = wb;
+    const tagStyle = { background: '#eef2ff', color: '#4338ca', padding: '2px 10px', borderRadius: 20, fontSize: 11, fontWeight: 600 };
+    // cycle-33 筛选：模块 chips（来源=条目里出现过的模块，确定性）+ 状态三态
+    const modulesAll = Array.from(new Set((wrong || []).map((w) => String(w.module || '未知')))).sort();
+    const filtered = (wrong || []).filter((w) => {
+        if (modFilter && String(w.module || '未知') !== modFilter)
+            return false;
+        if (stateFilter === 'open' && w.mastered)
+            return false;
+        if (stateFilter === 'mastered' && !w.mastered)
+            return false;
+        return true;
+    });
+    return (React.createElement("div", null,
+        React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: 12, marginBottom: 14 } },
+            React.createElement(Stat, { v: (summary && summary.open) || 0, l: "\uD83D\uDD25 \u5F85\u6D88\u706D", color: "#ef4444" }),
+            React.createElement(Stat, { v: (summary && summary.mastered) || 0, l: "\u2705 \u5DF2\u638C\u63E1", color: "#10b981" })),
+        React.createElement("div", { style: { display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center', flexWrap: 'wrap' } },
+            onGoPractice ? React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, fontWeight: 700 }, onClick: () => onGoPractice({ srs: 1 }), "data-kg-wb-srs": "1", title: "\u8DF3\u5230\u5237\u9898\u9875\u7684 SRS \u667A\u80FD\u56DE\u7089\uFF08\u672A\u638C\u63E1\u9519\u9898\u6700\u4E45\u672A\u590D\u4E60\u4F18\u5148\uFF09" }, '🔁 SRS 回炉复习') : null,
+            React.createElement("button", { style: { ...KV_BTN, ...(importOpen ? { background: 'rgba(99,102,241,.12)', borderColor: 'rgba(99,102,241,.5)', color: '#4f46e5', fontWeight: 700 } : {}) }, onClick: () => setImportOpen((v) => !v), "data-kg-wb-import": "1" }, importOpen ? '▲ 收起纸质补录' : '📥 纸质刷题补录'),
+            React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, (filtered || []).length + ' / ' + (wrong || []).length + ' 条')),
+        importOpen ? React.createElement("div", { style: { marginBottom: 14 } },
+            React.createElement(KgHistoryImport, { api: api })) : null,
+        React.createElement(KgChips, { items: [
+                { key: '', text: '全部模块', active: modFilter === '' },
+                ...modulesAll.map((m) => ({ key: m, text: m, active: modFilter === m })),
+            ], onPick: k => setModFilter(k) }),
+        React.createElement(KgChips, { items: [['all', '全部'], ['open', '🔥 待消灭'], ['mastered', '✅ 已掌握']]
+                .map(([k, label]) => ({ key: String(k), text: String(label), active: stateFilter === String(k),
+                style: stateFilter === String(k) ? { background: 'linear-gradient(135deg,#f59e0b,#f97316)', color: '#fff', border: 0 } : {} })), onPick: k => setStateFilter(k) }),
+        !(filtered || []).length && React.createElement("div", { style: { textAlign: 'center', padding: 40, color: 'var(--text-muted)' } }, !(wrong || []).length ? '🎉 错题本空空如也 — 保持！' : '当前筛选无条目 — 试试放宽模块/状态筛选'),
+        (filtered || []).map((w) => React.createElement("div", { key: w.sig, style: { border: '1.5px solid rgba(148,163,184,.3)', borderRadius: 12, padding: '13px 15px', marginBottom: 9, background: 'var(--surface-card,#fff)', opacity: w.mastered ? .6 : 1 } },
+            React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6, flexWrap: 'wrap' } },
+                React.createElement("span", { style: tagStyle }, w.module),
+                React.createElement("span", { style: tagStyle }, '错' + w.wrongCount + '次'),
+                (w.source || w.exam) ? React.createElement("span", { style: { ...tagStyle, background: 'rgba(99,102,241,.1)', color: '#4338ca' } }, '📌 ' + ([w.exam || w.paperFile, w.year].filter(Boolean).join(' · ') || w.module)) : null,
+                w.fromImport ? React.createElement("span", { style: { ...tagStyle, background: 'rgba(16,185,129,.12)', color: '#059669' } }, '📥 纸质补录') : null,
+                React.createElement("span", { title: 'SRS 箱位 ' + w.box + '/5', style: { display: 'inline-flex', gap: 3 } }, Array.from({ length: 5 }, (_, i) => React.createElement("i", { key: i, style: { width: 7, height: 7, borderRadius: '50%', background: i < w.box ? (w.mastered ? '#10b981' : '#6366f1') : 'rgba(148,163,184,.3)' } }))),
+                w.mastered ? React.createElement("span", { style: { color: '#10b981', fontSize: 11, fontWeight: 700 } }, '已掌握') : null),
+            React.createElement("div", { style: { fontSize: 12.5, lineHeight: 1.65, maxHeight: expanded[w.sig] ? 'none' : 66, overflow: 'hidden', cursor: 'pointer' }, onClick: () => setExpanded((m) => ({ ...m, [w.sig]: !m[w.sig] })), title: expanded[w.sig] ? '点击收起' : '点击展开全文' }, w.stem),
+            !expanded[w.sig] && String(w.stem || '').length > 90
+                ? React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-faint)', marginTop: 3, cursor: 'pointer' }, onClick: () => setExpanded((m) => ({ ...m, [w.sig]: true })) }, '… 展开全文')
+                : null))));
+}
+export function NativeTuxingView({ api }) {
+    const [cats, setCats] = React.useState(null);
+    const [cat, setCat] = React.useState('');
+    const [list, setList] = React.useState(null);
+    const [idx, setIdx] = React.useState(0);
+    const [sel, setSel] = React.useState('');
+    const [revealed, setRevealed] = React.useState(false);
+    const [stat, setStat] = React.useState({ done: 0, right: 0 });
+    const [busy, setBusy] = React.useState(false);
+    // cycle-15：图形推理记忆（规律类型 + 题号 + idx；hook 数恒定，R9）
+    const { data: memData, loaded: memLoaded, save: memSave } = useKgMem(api, 'tuxing');
+    const [memOff, setMemOff] = React.useState(false);
+    React.useEffect(() => {
+        api('/tuxing/cats').then((d) => setCats(d)).catch(() => setCats({ ready: false, cats: [] }));
+    }, [api]);
+    const load = React.useCallback(async (c, resumeIdx) => {
+        setBusy(true);
+        try {
+            const d = await api('/tuxing/list?limit=20' + (c ? '&cat=' + encodeURIComponent(c) : ''));
+            setList(d);
+            // cycle-15：记忆恢复路径——按上次的 idx 落位（clamp 到列表长度内；非恢复路径 idx=0）
+            const ri = Number(resumeIdx) > 0 ? Math.min(Math.floor(Number(resumeIdx)), ((d && d.questions) || []).length - 1) : 0;
+            setIdx(ri < 0 ? 0 : ri);
+            setSel('');
+            setRevealed(false);
+        }
+        finally {
+            setBusy(false);
+        }
+    }, [api]);
+    // cycle-15：翻题即记忆（写「上次练到 xx 类 · 第 N 题」；save 稳定引用，不引发循环）
+    React.useEffect(() => {
+        const cur = list && list.questions ? list.questions[idx] : null;
+        if (cur)
+            memSave({ cat, catName: cur.catName || '', no: cur.no || 0, idx });
+    }, [idx, list, cat, memSave]);
+    const q = list && list.questions ? list.questions[idx] : null;
+    if (!cats)
+        return React.createElement(KgLoad, { label: "\u52A0\u8F7D\u56FE\u5F62\u63A8\u7406\u9898\u5E93\u2026" });
+    if (!cats.ready) {
+        return (React.createElement(Card, { title: "\uD83D\uDD37 \u56FE\u5F62\u63A8\u7406\u4E13\u9879" },
+            React.createElement("div", { style: { fontSize: 13, color: '#f59e0b' } }, '⚠️ gk-tuxing 数据不可用（assets/data.js 缺失）'),
+            React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)', marginTop: 8 } }, '回落方案：用「🗄 统一题库」按规律检索，或「✏️ 行测刷题」。')));
+    }
+    // ── 分类选择页 ──
+    if (!list) {
+        return (React.createElement("div", null,
+            (memLoaded && memData && memData.cat !== undefined && !memOff)
+                ? React.createElement(KgMemBanner, { key: 'kgmem-tuxing', data: memData, text: '上次练到「' + (memData.catName || memData.cat || '未记录规律') + '」' + (memData.no ? ' · 第 ' + memData.no + ' 题' : ''), onResume: () => { setCat(memData.cat || ''); load(memData.cat || '', Number(memData.idx) || 0); }, onDismiss: () => setMemOff(true) })
+                : null,
+            React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: 10, marginBottom: 14 } },
+                React.createElement(Stat, { v: cats.total, l: "\u56FE\u5F62\u63A8\u7406\u771F\u9898", color: "#6366f1" }),
+                React.createElement(Stat, { v: cats.cats.length, l: "\u89C4\u5F8B\u7C7B\u578B", color: "#8b5cf6" }),
+                React.createElement(Stat, { v: "13 \u7C7B", l: "\u6309\u89C4\u5F8B\u5206\u7C7B", color: "#10b981" })),
+            React.createElement(Card, { title: "\uD83D\uDD37 \u9009\u62E9\u89C4\u5F8B\u7C7B\u578B\uFF08\u6309\u9898\u91CF\u6392\u5E8F\uFF09" },
+                React.createElement("div", { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 12 } },
+                    React.createElement("button", { style: { ...KV_BTN, ...(cat === '' ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => { setCat(''); load(''); } }, '全部 ' + cats.total)),
+                React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 10 } }, cats.cats.map((c) => React.createElement("div", { key: c.cat, style: { border: '1.5px solid rgba(148,163,184,.25)', borderRadius: 12, padding: 14, cursor: 'pointer', textAlign: 'center' }, onClick: () => { setCat(c.cat); load(c.cat); } },
+                    React.createElement("div", { style: { fontWeight: 800, fontSize: 14 } }, c.name),
+                    React.createElement("div", { style: { fontSize: 11, color: 'var(--text-muted)', marginTop: 4 } }, c.count + ' 题')))),
+                React.createElement("div", { style: { fontSize: 11, color: 'var(--text-faint)' } }, busy ? '加载中…' : '点击规律类型开始专项练习'))));
+    }
+    // ── 答题页 ──
+    const total = list.total || 0;
+    const pct = stat.done ? Math.round(stat.right / stat.done * 100) : 0;
+    const header = (React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
+        React.createElement("button", { style: KV_BTN, onClick: () => { setList(null); setSel(''); setRevealed(false); } }, '← 换规律'),
+        React.createElement("span", { style: KV_TAG }, q.catName),
+        q.src ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, q.src) : null,
+        React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-muted)' } }, (idx + 1) + ' / ' + total),
+        React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-muted)' } }, '本次 ' + stat.done + ' 题 · 对 ' + stat.right + (stat.done ? ' · ' + pct + '%' : ''))));
+    // 选项（图片题：选项文字在题干图内，这里只给 A/B/C/D 按钮）
+    const optRows = ['A', 'B', 'C', 'D'].map((L) => {
+        const isRight = revealed && L === q.ans;
+        const isWrong = revealed && L === sel && L !== q.ans;
+        const chosen = !revealed && L === sel;
+        const border = isRight ? '#10b981' : isWrong ? '#ef4444' : chosen ? '#6366f1' : 'rgba(148,163,184,.3)';
+        const bg = isRight ? 'rgba(16,185,129,.09)' : isWrong ? 'rgba(239,68,68,.08)' : chosen ? 'rgba(99,102,241,.08)' : 'transparent';
+        const badge = isRight ? '#10b981' : isWrong ? '#ef4444' : chosen ? '#6366f1' : 'rgba(148,163,184,.15)';
+        return (React.createElement("div", { key: L, style: { width: 54, height: 54, display: 'flex', alignItems: 'center', justifyContent: 'center', border: '2px solid ' + border, background: bg, borderRadius: 12, cursor: revealed ? 'default' : 'pointer', fontWeight: 800, fontSize: 18, color: isRight || isWrong || chosen ? '#fff' : 'inherit' }, onClick: () => { if (!revealed)
+                setSel(L); } },
+            React.createElement("span", { style: { background: badge, width: 40, height: 40, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 10, color: isRight || isWrong || chosen ? '#fff' : 'inherit' } }, L)));
+    });
+    // 解析区（答案 + 思路 + 分析 + 陷阱）
+    const dims = [];
+    if (revealed) {
+        dims.push(React.createElement("div", { key: "ans", style: { marginBottom: 10, padding: 12, background: q.ans === sel ? 'rgba(16,185,129,.08)' : 'rgba(239,68,68,.06)', borderRadius: 10 } },
+            React.createElement("div", { style: { fontWeight: 700, fontSize: 13, marginBottom: 4, color: q.ans === sel ? '#10b981' : '#ef4444' } }, q.ans === sel ? '✅ 回答正确' : '❌ 回答错误（你选 ' + (sel || '—') + '）'),
+            React.createElement("div", { style: { fontSize: 12.5 } }, '正确答案：' + q.ans + (q.fmt ? ' · ' + q.fmt : ''))));
+        if (q.exp)
+            dims.push(React.createElement("div", { key: "exp", style: { marginBottom: 10, padding: 12, background: 'rgba(14,165,233,.06)', borderRadius: 10, borderLeft: '3px solid #0ea5e9' } },
+                React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: '#0ea5e9' } }, '🧠 解题思路（本站原创）'),
+                React.createElement(RichText, { text: q.exp })));
+        if (q.acc)
+            dims.push(React.createElement("div", { key: "acc", style: { marginBottom: 10, padding: 12, background: 'rgba(139,92,246,.06)', borderRadius: 10, borderLeft: '3px solid #8b5cf6' } },
+                React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: '#8b5cf6' } }, '🔍 图形分析'),
+                React.createElement(RichText, { text: q.acc })));
+        if (q.trap)
+            dims.push(React.createElement("div", { key: "trap", style: { padding: 12, background: 'rgba(245,158,11,.08)', borderRadius: 10, borderLeft: '3px solid #f59e0b' } },
+                React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: '#f59e0b' } }, '⚠️ 易错陷阱'),
+                React.createElement(RichText, { text: q.trap })));
+    }
+    const actionRow = revealed
+        ? React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 14 } },
+            React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 20px' }, onClick: () => { if (idx < (list.questions.length - 1)) {
+                    setIdx(idx + 1);
+                    setSel('');
+                    setRevealed(false);
+                }
+                else {
+                    load(cat);
+                } } }, idx < (list.questions.length - 1) ? '下一题 →' : '再来一组 →'),
+            React.createElement("button", { style: KV_BTN, onClick: () => { setSel(''); setRevealed(false); } }, '重做本题'))
+        : React.createElement("div", { style: { fontSize: 11.5, color: 'var(--text-faint)', marginTop: 10 } }, sel ? '' : '先选一个答案');
+    return (React.createElement("div", null,
+        header,
+        React.createElement(Card, { title: '第 ' + q.no + ' 题 · ' + q.catName },
+            React.createElement(SourceBadge, { ...{ source: q.source || 'gk-tuxing', exam: q.src, paperFile: q.src ? String(q.src).replace(/\.md$/, '') : null } }),
+            React.createElement("img", { src: q.imgUrl, alt: "\u56FE\u5F62\u63A8\u7406\u9898", style: { maxWidth: '100%', maxHeight: 340, display: 'block', margin: '6px 0 14px', borderRadius: 10, border: '1px solid rgba(148,163,184,.25)', background: '#fff' } }),
+            React.createElement("div", { style: { display: 'flex', gap: 10, marginBottom: 6 } }, optRows),
+            !revealed && sel ? React.createElement("button", { style: { ...KV_BTN, marginTop: 10, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 20px' }, onClick: () => { setRevealed(true); setStat((st2) => ({ done: st2.done + 1, right: st2.right + (sel === q.ans ? 1 : 0) })); } }, '提交并看思路') : actionRow),
+        dims.length ? React.createElement("div", { style: { marginTop: 14 } }, dims) : null));
+}

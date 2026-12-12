@@ -9821,6 +9821,13 @@ function NativePlanView({ api, onGo }) {
             });
     };
     const cplan = (cycle && cycle.plan) ? cycle.plan : null;
+    // kg-PLAN-04：「今天」以真实日期 + 真实星期为准 —— 与「📆 每周计划」同源（sched.schedule[i].cycle），
+    // 周六/周日是整卷日时，本卡直接说「今天整卷」，不再假装今天排 50 题保温。
+    const todayCycle = (todaySched && todaySched.cycle) ? todaySched.cycle : ((cplan && cplan.todayRhythm) ? cplan.todayRhythm : null);
+    const todayExam = !!(todaySched ? todaySched.examDay : (todayCycle && todayCycle.go === 'exam'));
+    const todayDateText = (todayCycle && todayCycle.date) ? (todayCycle.date + ' ' + (todayCycle.weekday || '')) : '';
+    const todayHead = todayDateText ? ('今天 ' + todayDateText) : ('今天 D' + curDay);
+    const todayPrimary = (todaySched && todaySched.primary) ? String(todaySched.primary) : '';
     return (React.createElement("div", null,
         React.createElement("div", { style: { display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 8, flexWrap: 'wrap' } },
             React.createElement("span", { style: { fontWeight: 800, fontSize: 15 } }, '🗓 学习计划'),
@@ -9829,7 +9836,7 @@ function NativePlanView({ api, onGo }) {
                 sched ? ' · 智能排程已按画像重排侧重' : ''),
             React.createElement("span", { style: { fontSize: 11, color: '#6366f1', fontWeight: 600 } }, '· 点卡片看当天安排，可直接开练')),
         React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' } },
-            React.createElement("span", { style: { fontSize: 11.5, fontWeight: 800, color: '#4338ca' } }, '今天 D' + curDay + ' / ' + maxDay + ' 天'),
+            React.createElement("span", { style: { fontSize: 11.5, fontWeight: 800, color: '#4338ca' } }, '今天 D' + curDay + ' / ' + maxDay + ' 天' + (todayDateText ? ' · ' + todayDateText : '')),
             React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '3px 10px' }, disabled: dayBusy || curDay <= 1, onClick: () => setDay(curDay - 1) }, '◀ 前一天'),
             React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '3px 10px' }, disabled: dayBusy || curDay >= maxDay, onClick: () => setDay(curDay + 1) }, '下一天 ▶'),
             React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '3px 10px' }, disabled: dayBusy, onClick: () => setDay(1) }, '今天为 D1'),
@@ -9884,9 +9891,11 @@ function NativePlanView({ api, onGo }) {
                 rbMsg ? React.createElement("div", { style: { fontSize: 11, color: '#047857', marginTop: 6, wordBreak: 'break-all' } }, rbMsg) : null)) : null)) : null,
         profile ? (React.createElement(Card, { title: '🎯 保底练哪几块（今日题量分配 · 弱点 × 积压模型）' },
             React.createElement("div", { style: { fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.7, marginBottom: 8 } },
-                todayTotal > 0
-                    ? ('今天 D' + curDay + ' 共 ' + todayTotal + ' 题，按下面比例分到六块：弱点越重、错题积压越多，分到的题越多；六块每天都要练到。')
-                    : '当天排程数据不可用，下面只列各模块当前正确率与错题积压。'),
+                todayExam
+                    ? (todayHead + ' · 周期节奏「' + ((todayCycle && todayCycle.theme) || '整卷') + '」——整卷日：先做整套限时卷（行测 120 分钟，交卷看逐题解析与错题回炉），下面六块题量只作整卷后的补给参考。')
+                    : todayTotal > 0
+                        ? (todayHead + (todayPrimary ? ' · 主攻「' + todayPrimary + '」' : '') + ' —— 共 ' + todayTotal + ' 题，按下面比例分到六块：弱点越重、错题积压越多，分到的题越多；六块每天都要练到。')
+                        : '当天排程数据不可用，下面只列各模块当前正确率与错题积压。'),
             React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 8 } }, kgSortFixed(profile.focus || profile.modules || []).slice(0, 6).map((f, i) => {
                 const qty = todayQty.get(String(f.module)) || 0;
                 return React.createElement("div", { key: String(f.module) + i, style: { background: 'var(--surface-card,#fff)', border: '1px solid rgba(148,163,184,.15)', borderRadius: 10, padding: '8px 10px' } },
@@ -9897,7 +9906,9 @@ function NativePlanView({ api, onGo }) {
                     React.createElement("div", { style: { fontSize: 11.5, fontWeight: 700, marginTop: 4, color: qty > 0 ? '#4338ca' : 'var(--text-faint)' } }, qty > 0 ? ('今日 ' + qty + ' 题') : '今日 0 题'));
             })),
             React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-faint)', marginTop: 6 } },
-                '要开练就点下一张卡「📆 每周计划」里当天格子的「🎯 主攻 … 去练 ›」；本卡只说明今天题量怎么分，不放跳转按钮（否则与周计划重复）。'))) : null,
+                todayExam
+                    ? '要开练就点下一张卡「📆 每周计划」里今天格子的「开整卷 ›」；本卡只说明今天是不是整卷日、补给题量怎么分，不放跳转按钮（否则与周计划重复）。'
+                    : '要开练就点下一张卡「📆 每周计划」里当天格子的「🎯 主攻 … 去练 ›」；本卡只说明今天题量怎么分，不放跳转按钮（否则与周计划重复）。'))) : null,
         stats ? (React.createElement(Card, { title: '🎯 目标差距 · 行测估分（目标 75）· 差哪块补哪块' },
             (() => {
                 const est = kgEstimateScore(stats.mastery);
@@ -9932,24 +9943,28 @@ function NativePlanView({ api, onGo }) {
                             '分工：上一张卡管「今天保底练哪几块」（全部模块都练，弱点加权），这张卡管「哪块在拖分」（按 135 题分值）。差 5 个点以上的模块，当天主攻就换成它。')));
             })())) : null,
         sel ? (React.createElement("div", { ref: panelRef, style: { marginBottom: 12 } },
-            React.createElement(Card, { title: 'D' + sel.day + ' · ' + sel.title + (Number(sel.day) === curDay ? '（今天）' : '') },
+            React.createElement(Card, { title: 'D' + sel.day + ' · ' + sel.title + (selSched && selSched.cycle && selSched.cycle.date ? ' · ' + selSched.cycle.date + ' ' + (selSched.cycle.weekday || '') : '') + (Number(sel.day) === curDay ? '（今天）' : '') },
                 React.createElement("div", { style: { fontSize: 12, lineHeight: 1.8 } },
                     (sel.tasks || []).length
                         ? (sel.tasks || []).map((t, ti) => (React.createElement("div", { key: 't' + ti, style: { marginBottom: 2 } }, '· ' + t)))
                         : React.createElement("div", { style: { color: 'var(--text-muted)' } }, '（模板未写当天任务）'),
                     selSched && Array.isArray(selSched.focus) && selSched.focus.length
                         ? (React.createElement("div", { style: { marginTop: 10, paddingTop: 10, borderTop: '1px dashed rgba(148,163,184,.25)' } },
-                            React.createElement("div", { style: { fontWeight: 700, fontSize: 12, marginBottom: 2 } }, '当日侧重 · 建议题量'),
-                            React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 6 } }, '做题顺序：时政/常识 → 资料分析 → 判断推理 → 言语理解 → 数量关系（题量按弱点自动，顺序固定）｜保温层：每模块点「去练 ›」各抽一卷（每卷 10 题，做建议题量即可停），主攻模块连抽到建议量'),
+                            React.createElement("div", { style: { fontWeight: 700, fontSize: 12, marginBottom: 2 } }, selSched.examDay ? '整卷日 · 六块补给题量' : '当日侧重 · 建议题量'),
+                            React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 6 } }, selSched.examDay
+                                ? '按周期节奏今天是整卷日：先做整套限时卷（行测 120 分钟，交卷看逐题解析与错题回炉）；下面六块题量只作整卷后的补给参考，不必按顺序刷完。'
+                                : '做题顺序：时政/常识 → 资料分析 → 判断推理 → 言语理解 → 数量关系（题量按弱点自动，顺序固定）｜保温层：每模块点「去练 ›」各抽一卷（每卷 10 题，做建议题量即可停），主攻模块连抽到建议量'),
                             kgSortFixed(selSched.focus).map((f, fi) => (React.createElement("div", { key: 'f' + fi, style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
                                 React.createElement("span", { style: { fontSize: 11.5, flex: 1, minWidth: 0, fontWeight: f.primary ? 700 : 400 } }, f.module + (f.primary ? '（主攻）' : '')),
                                 React.createElement("span", { style: { fontSize: 11, fontWeight: 700, color: f.primary ? '#4338ca' : 'var(--text-muted)' } }, (f.suggested || 0) + ' 题'),
                                 onGo ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goPractice(f.module) }, '去练 ›') : null)))))
                         : null,
                     React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
-                        selSched && selSched.primary
-                            ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => goPractice(selSched.primary) }, '🎯 主攻加深：' + selSched.primary + '（10 题一卷，可连抽）')
-                            : null,
+                        selSched && selSched.examDay
+                            ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#ef4444)', color: '#fff', border: 0 }, onClick: () => goCycle((selSched.cycle && selSched.cycle.go) ? selSched.cycle : { go: 'exam' }) }, '📝 整卷日 · 开整卷 ›')
+                            : selSched && selSched.primary
+                                ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => goPractice(selSched.primary) }, '🎯 主攻加深：' + selSched.primary + '（10 题一卷，可连抽）')
+                                : null,
                         React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setDay(sel.day) }, '📌 设为今天（D' + sel.day + '）'),
                         React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setSelDay(curDay) }, '跳到今天（D' + curDay + '）'),
                         React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setSelDay(null) }, '收起')))))) : null,
@@ -9984,7 +9999,11 @@ function NativePlanView({ api, onGo }) {
                 React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 6 } },
                     React.createElement("span", { style: { ...KV_TAG, background: c + '18', color: c } }, 'D' + d.day),
                     React.createElement("span", { style: { fontWeight: 700, fontSize: 12.5, flex: 1, minWidth: 0 } }, d.title),
+                    s && s.examDay ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.16)', color: '#b45309' } }, '整卷') : null,
                     isToday ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.14)', color: '#4338ca' } }, '今天') : null),
+                s && s.cycle && s.cycle.date
+                    ? React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-faint)', marginBottom: 4 } }, s.cycle.date + ' ' + (s.cycle.weekday || '') + (s.cycle.theme ? ' · ' + s.cycle.theme : ''))
+                    : null,
                 (d.tasks || []).slice(0, 3).map((t, ti) => (React.createElement("div", { key: ti, style: { fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: 2 } }, '· ' + t))),
                 s && Array.isArray(s.focus) && s.focus.length ? (React.createElement("div", { style: { marginTop: 8, paddingTop: 8, borderTop: '1px dashed rgba(148,163,184,.25)' } },
                     s.focus.slice(0, 3).map((f, fi) => (React.createElement("div", { key: fi, style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 } },

@@ -21,12 +21,22 @@ const entries = (o) => Object.entries(o || {});
  * 最高弱度 1/0.15≈6.67（新模块优先接触；此先验是排程业务语义，显式保留在调用侧）。
  */
 const weaknessOf = (rate) => weaknessWeight(rate == null ? 0 : rate);
+/** 'YYYY-MM-DD' → UTC 毫秒（只用于「按真实星期取节奏」，非法返回 0） */
+const optDayKey = (s) => {
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String(s == null ? '' : s).trim());
+    if (!m)
+        return 0;
+    const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return Number.isFinite(ms) ? ms : 0;
+};
+/** 星期名（0=周一 … 6=周日），与周期节奏 cycle-plan.json 的 day 字段同一套命名 */
+const WEEKNAME = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 /**
  * 智能排程：输入 plan 结构（parsePlanStructure 输出：phases/days）+ 画像
  * （byModule: {模块: {answered, correct}}）+ wrongBook 未掌握集 → 每日侧重标注 + 题量分配。
  * @returns {schedule: [{day, title, phase, tasks, focus: [{module, weight, suggested}]}], profile}
  */
-export function schedulePlan(plan, byModule, wrongBook) {
+export function schedulePlan(plan, byModule, wrongBook, opts) {
     try {
         const days = (plan && Array.isArray(plan.days)) ? plan.days : [];
         if (!days.length)
@@ -77,8 +87,40 @@ export function schedulePlan(plan, byModule, wrongBook) {
         // 保温保底（行测 75 分线的每日结构：每模块每天都碰；资料/判断权重最高，数量只保温）。
         // 错题积压每 5 题 +1 题加量；预算溢出时按 W 从低到高砍到 50（保温层优先存活）。
         const WARMUP_FLOOR = { '政治理论': 6, '常识判断': 6, '资料分析': 12, '判断推理': 11, '言语理解与表达': 10, '数量关系': 5 };
+        // 本地补丁 kg-PLAN-03：当天主攻改由**真实星期**对应的周期节奏决定（与「📆 每周计划」同源），
+        // 不再按「天序号轮转 basis」——否则保底卡说「常识判断（主攻）」、每周计划说「周六整卷」，
+        // 用户看到的两张卡永远对不上。周六/周日 = 整卷日，不下发主攻（题量仍给保温 50）。
+        const o = (opts && typeof opts === 'object') ? opts : {};
+        const day1Ms = optDayKey(o.day1);
+        const rhythm = Array.isArray(o.rhythm) ? o.rhythm : [];
+        const canonOf = (m) => {
+            const t = String(m || '').trim();
+            return (typeof o.canonModule === 'function') ? o.canonModule(t) : t;
+        };
+        const cycleOfDay = (i) => {
+            if (!day1Ms || !rhythm.length)
+                return null;
+            const wi = (new Date(day1Ms + i * 86400000).getUTCDay() + 6) % 7;
+            const name = WEEKNAME[wi];
+            const hit = rhythm.find((r) => String((r && r.day) || '') === name);
+            if (!hit)
+                return null;
+            return {
+                date: new Date(day1Ms + i * 86400000).toISOString().slice(0, 10),
+                weekday: name,
+                theme: hit.theme || '',
+                module: canonOf(hit.module),
+                modules: (Array.isArray(hit.modules) ? hit.modules : []).map(canonOf),
+                go: String(hit.go || ''),
+            };
+        };
+        const basisByModule = new Map(basis.map((x) => [x.module, x]));
         const schedule = days.map((d, i) => {
-            const primary = basis[i % basis.length];
+            const cyc = cycleOfDay(i);
+            const examDay = !!(cyc && cyc.go === 'exam');
+            const primary = (cyc && cyc.module && basisByModule.get(cyc.module))
+                ? basisByModule.get(cyc.module)
+                : (examDay ? null : basis[i % basis.length]);
             // 分配 = 保温保底 + 弱点加量（积压每 5 题 +1），再守恒到 DAILY_BUDGET：
             //   溢出 → 按 W 升序砍（保温层存活优先，弱模块多出来的让给超预算的高 W 项）；
             //   不足 → 按 W 降序补（弱模块优先受益）。
@@ -135,14 +177,16 @@ export function schedulePlan(plan, byModule, wrongBook) {
                 module: x.module,
                 weight: +(x.W / sumW).toFixed(4),
                 suggested: Math.max(0, floors[xi]),
-                primary: x.module === primary.module,
+                primary: !!primary && x.module === primary.module,
             })).filter(x => x.suggested > 0);
             return {
                 day: d.day, title: d.title, phase: d.phase, tasks: d.tasks || [],
                 focus,
-                primary: primary.module,
-                primaryRate: typeof primary.rate === 'number' ? Math.round(primary.rate * 100) + '%' : '新模块',
-                backlog: primary.backlog,
+                primary: primary ? primary.module : '',
+                primaryRate: primary && typeof primary.rate === 'number' ? Math.round(primary.rate * 100) + '%' : (primary ? '新模块' : ''),
+                backlog: primary ? primary.backlog : 0,
+                examDay,
+                cycle: cyc,
             };
         });
         return {

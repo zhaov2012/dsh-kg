@@ -185,26 +185,51 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
     }
     const elapsed = diffDays(startMs, todayMs);
     const started = elapsed >= 0;
-    const currentWeek = started ? Math.min(totalWeeks, Math.floor(elapsed / 7) + 1) : 0;
+    // 本地补丁 kg-PLAN-01：周期按「真实日历周（周一…周日）」切分，周内节奏按真实星期取。
+    // 旧实现 focusStart = start + (W-1)*7 再按 rhythm 下标取，起点不是周一时整周错位
+    // （例如 2026-12-12 周六开练，格子却从周一开始排，周六不显示「整卷 #1」）。
+    const startWeekMs = addDays(startMs, -weekdayIndex(startMs));
+    const elapsedWeeks = diffDays(startWeekMs, todayMs);
+    const currentWeek = started ? Math.min(totalWeeks, Math.floor(elapsedWeeks / 7) + 1) : 0;
     const focusWeek = currentWeek > 0 ? currentWeek : 1;
-    const focusStart = addDays(startMs, (focusWeek - 1) * 7);
+    const focusStart = addDays(startWeekMs, (focusWeek - 1) * 7);
+    const rhythmOfWeekday = (wi) => {
+        const name = WEEKDAYS[wi];
+        const hit = rhythm.find((x) => String((x && x.day) || '') === name);
+        return hit || rhythm[wi] || {};
+    };
+    const canonList = (m) => (Array.isArray(m) ? m : []).map(canonModule);
     const weekDays = [];
     for (let i = 0; i < 7; i++) {
         const dMs = addDays(focusStart, i);
-        const r = rhythm[i] || {};
+        const wi = weekdayIndex(dMs);
+        const r = rhythmOfWeekday(wi);
         weekDays.push({
             date: fmtDate(dMs),
-            weekday: weekdayName(dMs),
+            weekday: WEEKDAYS[wi],
             theme: r.theme || '',
             content: r.content || '',
             module: canonModule(r.module),
-            modules: (Array.isArray(r.modules) ? r.modules : []).map(canonModule),
+            modules: canonList(r.modules),
             go: r.go || '',
             goLabel: r.goLabel || '去练 ›',
             view: r.view || '',
             isToday: fmtDate(dMs) === fmtDate(todayMs),
         });
     }
+    // 今天该按哪条节奏走（真实星期，与本周格子无关）——「保底练哪几块」与「每周计划」的同源事实源
+    const todayR = rhythmOfWeekday(weekdayIndex(todayMs));
+    const todayRhythm = {
+        weekday: WEEKDAYS[weekdayIndex(todayMs)],
+        date: fmtDate(todayMs),
+        theme: todayR.theme || '',
+        content: todayR.content || '',
+        module: canonModule(todayR.module),
+        modules: canonList(todayR.modules),
+        go: todayR.go || '',
+        goLabel: todayR.goLabel || '去练 ›',
+        view: todayR.view || '',
+    };
     const phase = phaseTable.find((t) => focusWeek >= t.weekStart && focusWeek <= t.weekEnd) || null;
     return {
         startDate: fmtDate(startMs),
@@ -220,6 +245,7 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
         elapsedDays: Math.max(0, elapsed),
         phase,
         weekDays,
+        todayRhythm,
         phaseTable,
         weeksList,
     };
@@ -339,10 +365,26 @@ export function writeCycleMarkdown(dataDir, md) {
 export function makeCycleApi({ dataDir, getStore, getMaxDay }) {
     const specFile = join(dataDir, 'cycle-plan.json');
     const mdFile = join(dataDir, 'cycle-plan.md');
-    const getSpec = () => mergeSpec(readCycleSpec(dataDir));
+    // 本地补丁 kg-PLAN-02：还没落过 cycle-plan.json 时，周期起点锚到学习进度的 planStart
+    // ——「今天就开始」时第一周就从今天算，而不是从模板默认起点（2026-12-14）算。
+    const getSpec = (wsRaw) => {
+        const saved = readCycleSpec(dataDir);
+        const spec = mergeSpec(saved);
+        if (saved && saved.startDate)
+            return spec;
+        try {
+            const store = getStore ? getStore() : null;
+            const p = store ? store.loadProgress(wsRaw || undefined) : null;
+            const k = p && p.planStart ? String(p.planStart).slice(0, 10) : '';
+            if (/^\d{4}-\d{2}-\d{2}$/.test(k) && parseDate(k))
+                spec.startDate = k;
+        }
+        catch { /* 进度读不到 → 保留模板默认起点 */ }
+        return spec;
+    };
     const handle = (path, params, post, method, wsRaw) => {
         if (path === '/api/plan/cycle' && method === 'GET') {
-            const spec = getSpec();
+            const spec = getSpec(wsRaw);
             const plan = buildCyclePlan(spec);
             let md = '';
             try {
@@ -354,7 +396,7 @@ export function makeCycleApi({ dataDir, getStore, getMaxDay }) {
         }
         if (path === '/api/plan/cycle/rebuild' && method === 'POST') {
             const body = post || {};
-            const cur = getSpec();
+            const cur = getSpec(wsRaw);
             // 字段给了但格式非法 → 直接报错（不静默回落旧日期，避免打错字却重建了旧计划）
             if (body.startDate != null && body.startDate !== '' && !parseDate(body.startDate))
                 return { ok: false, error: '起始日期格式无效（应为 YYYY-MM-DD）' };
@@ -418,5 +460,5 @@ export function makeCycleApi({ dataDir, getStore, getMaxDay }) {
         }
         return undefined;
     };
-    return { handle, specFile, mdFile };
+    return { handle, getSpec, specFile, mdFile };
 }

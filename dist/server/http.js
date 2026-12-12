@@ -24,7 +24,7 @@ import { makeWsStore } from './ws.js';
 // 本地补丁：计划日解析（planStart 锚点 + 自然日推进），实现见 planDay.js
 import { resolvePlanDay, planStartFor, parseDayKey, formatDayKey } from './planDay.js';
 // 本地补丁：周期（周）计划域——重建每周计划（换年份一键重生成 + 重锚进度起点）
-import { makeCycleApi } from './planCycle.js';
+import { makeCycleApi, canonModule } from './planCycle.js';
 import { makeSrsApi, srsHooks } from './srs.js';
 import { makeDataApi, makeStudyPlan } from './dataApi.js';
 import { makePaperApi } from './paperApi.js';
@@ -865,10 +865,18 @@ async function coreApi(path, params, post, method, wsRaw, port) {
         const r = cycleApi.handle(path, params, post, method, wsRaw);
         if (r !== undefined)
             return r;
-    }    if (path === '/api/plan/schedule') {
+    }
+    if (path === '/api/plan/schedule') {
         const plan = domains.studyPlan('all');
         const p = domains.store.loadProgress(wsRaw || undefined);
-        return schedulePlan(plan, p.byModule, p.wrongBook);
+        // 本地补丁 kg-PLAN-03：把周期节奏交给排程——当天主攻＝真实星期对应的节奏模块，
+        // 与「📆 每周计划」卡同源（周六/周日＝整卷日，不下发主攻）。
+        const cspec = (typeof cycleApi.getSpec === 'function') ? cycleApi.getSpec(wsRaw) : null;
+        return schedulePlan(plan, p.byModule, p.wrongBook, {
+            day1: p.planStart,
+            rhythm: cspec && cspec.rhythm,
+            canonModule,
+        });
     }
     // v1.8 图查询三端点（未知节点 → {error} 且 200，不让异常冒泡）
     if (path === '/api/graph/neighborhood' || path === '/api/graph/path' || path === '/api/graph/impact') {

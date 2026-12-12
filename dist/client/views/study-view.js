@@ -34,7 +34,7 @@ export async function kgSubmitBlank(api, q) {
         return null;
     }
 }
-import { React, entries, Stat, Bar, Card, RichText, KV_TAG, KV_BTN, SourceBadge, KgLoad, KgErr, KgChips, KgEmpty } from '../ui-kit.js';
+import { React, entries, Stat, Bar, Card, RichText, KV_TAG, KV_BTN, SourceBadge, KgLoad, KgErr, KgChips, KgEmpty, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgToggleLetters } from '../ui-kit.js';
 // cycle-25：题目七段渲染接入统一组件域 question-kit（组装器 + QwZoomHost 图片放大宿主）
 import { QwZoomHost, QwPaperMode } from '../question/question-kit.js';
 /* ════════════ cycle-15 专项刷题记忆（/api/memory · 按工作区命名空间隔离）════════════
@@ -395,7 +395,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
         try {
             const r = await api('/check', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ question: q, answer: sel }),
+                body: JSON.stringify({ question: q, answer: String(sel || '').split('').sort().join('') }),
             });
             setResult(r);
             setStat((st) => ({ done: st.done + 1, right: st.right + (r.isCorrect ? 1 : 0) }));
@@ -442,17 +442,22 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     // · 题干带图 或 题型是图形推理 → 选项图缺失提示（图形推理选项必然是图，不依赖 stem 占位）
     // · 旧错题回炉（图片修复前入库，stem 已被旧解析剥图）→ 历史数据提示
     // cycle-22：选项占位计数——含 kgimg:// 的选项不算「纯字母」（选项配图已恢复，不再误报降级提示）
-    const optsVals = entries(q.options || {}).map(([L, t]) => String(t || '').trim());
+    const optsVals = entries(kgOptionsOf(q.options)).map(([L, t]) => String(t || '').trim());
     const optImgCount = optsVals.filter(v => v.includes('kgimg://')).length;
     const lettersOnly = optsVals.length >= 4 && optsVals.every(v => /^[A-D]$/.test(v));
     const stemHasImg = String(q.stem || '').includes('kgimg://');
     const isTuxingType = /图形推理/.test(String(q.type || '')) && lettersOnly;
     const legacyNoImg = !stemHasImg && /上图|如图|统计图|所示/.test(String(q.stem || ''));
-    return (React.createElement("div", { style: { maxWidth: 780 } },
+    // kg-UI-10：多选题判定（题型标记 multi / 正确答案多字母）→ 多选可作答
+    const qIsMulti = kgIsMultiType(q.type) || String(q.correctAnswer || '').trim().length > 1;
+    const kgSubmitHint = qIsMulti ? '本题为多选题——可选择多个选项（需选出全部正确项）' : '请选择一个选项后提交';
+    // kg-UI-09：题目区不再被 780px 限宽压窄（用户报「显示面积太窄」）
+    return (React.createElement("div", { style: { maxWidth: 1180 } },
         React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
             React.createElement("button", { style: KV_BTN, onClick: () => setModule('') }, '← 模块'),
             React.createElement("span", { style: KV_TAG }, q.module || module),
-            q.type ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, q.type) : null,
+            q.type ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, (kgIsMultiType(q.type) ? '☑️ ' : '🔘 ') + kgTypeLabel(q.type)) : null,
+            qIsMulti ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.14)', color: '#b45309' } }, '多选题 · 可多选 · 需选全') : null,
             q.fromWrongBook ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(239,68,68,.12)', color: '#ef4444' } }, '📕 错题回炉·箱' + q.box) : null,
             React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-muted)' } }, '本次 ' + stat.done + ' 题 · 对 ' + stat.right),
             React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-faint)' } }, '第 ' + Math.max(1, paperTotal - queueLen) + '/' + (paperTotal || queueLen + 1) + ' 题')),
@@ -460,7 +465,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
                     ...queueRef.current.map((x) => ({
                         no: x.number, score: x.score, type: x.type, module: x.module || module,
                         source: x.source, exam: x.exam, year: x.year, region: x.region, paperFile: x.paperFile,
-                        stem: x.stem, options: x.options, answer: x.correctAnswer || x.answer, analysis: x.analysis,
+                        stem: x.stem, options: x.options, answer: x.correctAnswer || x.answer, correctAnswer: x.correctAnswer, requirement: x.requirement, analysis: x.analysis,
                         groupMaterial: x.groupMaterial || '',
                         groupMaterialNo: x.groupMaterialNo || 0,
                         // cycle-43（评审修复 issue #5 后果③）：透传五维标注——API 已供 dims、
@@ -482,7 +487,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
                     setResult(null);
                     remember(nq, module);
                 }, paperMeta: { subject: q.module || module }, selected: sel, right: result ? (result.correctAnswer || result.answer || q.correctAnswer) : undefined, revealed: !!result, disabled: !!result, onSelect: (L) => { if (!result)
-                    setSel(L); } }) }),
+                    setSel((prev) => (qIsMulti ? kgToggleLetters(prev, L) : L)); } }) }),
         (lettersOnly && (stemHasImg || isTuxingType))
             ? React.createElement("div", { style: { fontSize: 11.5, color: '#b45309', background: 'rgba(245,158,11,.08)', border: '1px solid rgba(245,158,11,.25)', borderRadius: 9, padding: '7px 10px', marginTop: 8 } }, optImgCount > 0
                 ? 'ℹ 该题选项配图已在题库数据源中收录 ' + optImgCount + ' 个，其余选项为纯字母——请结合题干图与解析推理作答。'
@@ -502,10 +507,10 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
                 React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 10 } },
                     React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => draw(module, srs) }, '再来一张'),
                     React.createElement("button", { style: KV_BTN, onClick: () => { setModule(''); setTimeUp(false); setQ(null); } }, '回模块页')))) : null,
-        !answered ? (sel ? React.createElement("button", { className: "kg-navbtn on", disabled: busy, style: { marginTop: 6, padding: '9px 22px', borderRadius: 10 }, onClick: submit }, busy ? '判分中…' : '✅ 提交判分') : React.createElement("div", { style: { fontSize: 11.5, color: 'var(--text-faint)', marginTop: 6 } }, '选择一个选项后提交')) : null,
+        !answered ? (sel ? React.createElement("button", { className: "kg-navbtn on", disabled: busy, style: { marginTop: 6, padding: '9px 22px', borderRadius: 10 }, onClick: submit }, busy ? '判分中…' : '✅ 提交判分') : React.createElement("div", { style: { fontSize: 11.5, color: 'var(--text-faint)', marginTop: 6 } }, kgSubmitHint)) : null,
         answered ? React.createElement(Card, { title: correct ? '✅ 回答正确' : '❌ 回答错误' },
             React.createElement("div", { style: { display: 'flex', gap: 10, marginBottom: 10, fontSize: 12.5, flexWrap: 'wrap' } },
-                React.createElement("span", { style: { color: correct ? '#10b981' : '#ef4444', fontWeight: 700 } }, '你的答案 ' + sel),
+                React.createElement("span", { style: { color: correct ? '#10b981' : '#ef4444', fontWeight: 700 } }, '你的答案 ' + String(sel || '').split('').join('、')),
                 React.createElement("span", { style: { color: '#10b981', fontWeight: 700 } }, '正确答案 ' + q.correctAnswer),
                 result.wrongEvent ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.12)', color: '#6366f1' } }, result.wrongEvent.type === 'mastered' ? '🎉 错题已掌握' : result.wrongEvent.type === 'promoted' ? '⬆ 升箱至 ' + result.wrongEvent.box : '📕 已入错题本') : null),
             !q.analysis ? React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)' } }, '该题无解析') : null,

@@ -17,7 +17,7 @@
  *  - R9：所有早退 return 在全部 hooks 之后；派生防御读取（C24-2/C24-3）
  *  - 零模块级可变状态（R7 热重载竞态）
  */
-import { React, entries, RichText, OptionRow, DimBlock, SourceBadge, KV_TAG, KV_BTN } from '../ui-kit.js';
+import { React, entries, RichText, OptionRow, DimBlock, SourceBadge, KV_TAG, KV_BTN, kgOptionsOf, kgTypeLabel, kgIsMultiType } from '../ui-kit.js';
 import { QwLightbox } from './question-lightbox.js';
 /* ══════════════ Lightbox 宿主（context 驱动，全组件域共享单实例） ══════════════ */
 /** Lightbox 上下文：openLightbox(src, alt) 由 Host 提供；null = 未启用缩放 */
@@ -58,9 +58,13 @@ export function QwSourceMeta({ q, hideInBrowse }) {
 export function QwTypeTag({ q }) {
     if (!q.type && !q.module)
         return null;
+    // kg-UI-05：题型中文化 + 多选提示（用户报「没说明是单选还是多选」）
+    const isMulti = kgIsMultiType(q.type);
+    const typeLabel = kgTypeLabel(q.type);
     return (React.createElement("span", { style: { display: 'inline-flex', gap: 5, flexWrap: 'wrap', marginBottom: 8 } },
         q.module ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.1)', color: '#4338ca' } }, '📕 ' + String(q.module)) : null,
-        q.type ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(14,165,233,.1)', color: '#0284c7' } }, '🏷 ' + String(q.type)) : null));
+        q.type ? React.createElement("span", { style: { ...KV_TAG, background: isMulti ? 'rgba(245,158,11,.14)' : 'rgba(14,165,233,.1)', color: isMulti ? '#b45309' : '#0284c7' } }, (isMulti ? '☑️ ' : '🔘 ') + typeLabel) : null,
+        isMulti ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.14)', color: '#b45309' } }, '可多选 · 需选全') : null));
 }
 export function QwMaterial({ text, matRef: materialRef, collapsed, onToggle }) {
     /* ── R9：hooks 全顶部；自治模式才用的 useState（受控模式下恒 false，hook 链恒定） ── */
@@ -86,18 +90,28 @@ export function QwStem({ q }) {
     const body = String(q.stem || '');
     if (!body)
         return null;
+    // kg-UI-06：始终给出行测作答要求（用户报「题目没说明要选啥」）：
+    // 题库 requirement 字段基本为空 → 按题型自动补；无题型信息时给通用指引。
+    const isMulti = kgIsMultiType(q.type);
+    const typeLabel = kgTypeLabel(q.type);
+    const autoReq = isMulti ? '多选题——选出全部正确选项（漏选、错选均不得分）' : (typeLabel === '单选题' ? '单选题——选择唯一正确的选项' : '请选择最符合题意的一个选项');
+    const req = String(q.requirement == null ? '' : q.requirement).trim() || autoReq;
     return (React.createElement("div", { style: { marginBottom: 10 } },
         React.createElement(RichText, { text: body, fontSize: 14 }),
-        q.requirement ? React.createElement("div", { style: { fontSize: 11.5, color: '#f59e0b', marginTop: 6 } }, '作答要求：' + String(q.requirement)) : null));
+        React.createElement("div", { style: { fontSize: 11.5, color: '#f59e0b', marginTop: 6 } }, '作答要求：' + req)));
 }
 export function QwOptions({ q, interactive, selected, right, revealed, disabled, onSelect }) {
-    const opts = entries(q.options || {});
+    // kg-UI-07：选项归一（兼容对象/数组/JSON 字符串三种出站形态）+ 多选按字母集合判定
+    const opts = entries(kgOptionsOf(q.options));
     if (!opts.length)
         return null;
+    const letterSet = (v) => new Set(String(v == null ? '' : v).toUpperCase().split('').filter((c) => /[A-Z]/.test(c)));
+    const selSet = letterSet(selected);
+    const rightSet = letterSet(right);
     if (!interactive) {
         // 浏览态：答案字母描边高亮（right 已知时），其余纯展示
         return React.createElement("div", null, opts.map(([L, txt]) => {
-            const isRight = revealed && typeof right === 'string' && right.toUpperCase() === L.toUpperCase();
+            const isRight = revealed && rightSet.has(String(L).toUpperCase());
             return (React.createElement("div", { key: L, style: { display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 12px', marginTop: 6, border: '1.5px solid ' + (isRight ? '#10b981' : 'rgba(148,163,184,.22)'), background: isRight ? 'rgba(16,185,129,.07)' : 'transparent', borderRadius: 10, fontSize: 13, lineHeight: 1.6 } },
                 React.createElement("div", { style: { width: 24, height: 24, borderRadius: '50%', background: isRight ? '#10b981' : 'rgba(148,163,184,.15)', color: isRight ? '#fff' : 'inherit', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 12, flexShrink: 0 } }, L),
                 React.createElement("div", { style: { flex: 1, minWidth: 0 } }, String(txt || '').includes('![') || String(txt || '').includes('kgimg://') ? React.createElement(RichText, { text: String(txt), fontSize: 13 }) : String(txt))));
@@ -106,12 +120,13 @@ export function QwOptions({ q, interactive, selected, right, revealed, disabled,
     // 交互态：OptionRow 三态（idle/chosen/right/wrong）
     return React.createElement("div", null, opts.map(([L, text]) => {
         let state = 'idle';
-        if (selected === L)
+        const lu = String(L).toUpperCase();
+        if (selSet.has(lu))
             state = 'chosen';
-        if (revealed && typeof right === 'string') {
-            if (right.toUpperCase() === L.toUpperCase())
+        if (revealed && rightSet.size > 0) {
+            if (rightSet.has(lu))
                 state = 'right';
-            else if (selected === L)
+            else if (selSet.has(lu))
                 state = 'wrong';
         }
         return React.createElement(OptionRow, { ...{ key: L, label: L, text: String(text || ''), state, disabled, onClick: () => { if (!disabled && typeof onSelect === 'function')
@@ -246,6 +261,7 @@ export function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMe
         groupPos++;
     }
     const wide = typeof window !== 'undefined' && window.innerWidth >= 1100;
+    // kg-UI-08：材料列不再挤压题目区（38% → 30%、限宽 380px、独立滚动）
     return (React.createElement("div", null,
         mode === 'browse' && paperMeta ? (React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' } },
             paperMeta.exam ? React.createElement("span", { style: KV_TAG }, paperMeta.exam + ' ' + paperMeta.year) : null,
@@ -257,7 +273,7 @@ export function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMe
                 React.createElement("button", { style: { ...KV_BTN, fontSize: 10.5, padding: '2px 8px' }, onClick: () => setNavCollapsed((v) => !v) }, navCollapsed ? '展开答题卡' : '收起答题卡')),
             !navCollapsed ? (React.createElement(QwExamNavigator, { questions: questions, answers: (isBrowse && browseAnswers) ? browseAnswers : (answers || {}), flags: flags, current: current, onJump: onJump })) : null),
         React.createElement("div", { style: wide ? { display: 'flex', gap: 14, alignItems: 'flex-start' } : undefined },
-            groupMaterial ? (React.createElement("div", { key: qwMatKey(groupMaterial), style: wide ? { width: '38%', flexShrink: 0 } : { marginBottom: 10 } },
+            groupMaterial ? (React.createElement("div", { key: qwMatKey(groupMaterial), style: wide ? { width: '30%', maxWidth: 380, flexShrink: 0, maxHeight: '70vh', overflowY: 'auto' } : { marginBottom: 10 } },
                 React.createElement("div", { style: { fontSize: 10.5, color: '#64748b', marginBottom: 4 } },
                     '📄 题组材料 · 共 ' + groupCount + ' 题用此材料 · 本组第 ' + groupPos + '/' + groupCount + ' 题',
                     current + 1 < questions.length && questions[current + 1].groupMaterial === q.groupMaterial ? '' : current > 0 && questions[current - 1].groupMaterial === q.groupMaterial ? ' · 下一题换材料' : ''),

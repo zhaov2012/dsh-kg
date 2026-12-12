@@ -18,6 +18,80 @@ export { React };
 export const KgZoomCtx = React.createContext(null);
 /** T-022：Object.entries 在动态对象上会退化为 unknown，统一走此辅助保持 any 语义 */
 export const entries = (o) => Object.entries(o || {});
+    /**
+     * kg-UI-01（用户报刷题页「选项没展示出来 · 显示 0 [object Object]」）：
+     * 题库出站的 options 有三种形态，必须统一归一为 {字母: 选项文本}：
+     *   1) 对象形态 {A:'文本', …}（/api/questions?module=…、/api/wrong 错题快照）
+     *   2) 数组形态 [{key:'A',label:'文本',html:'文本',is_answer:true}]（/api/pool/questions、/api/questions?sort=srs 回炉）
+     *   3) JSON 字符串（历史快照）
+     * 数组形态下 Object.entries 取到键 '0'/'1'…、值 [object Object] → 渲染成「0 [object Object]」。
+     * QwOptions / 纯字母判定 / 有无选项判定统一走此辅助，两种形态都显示真实选项文本。
+     */
+export function kgOptionsOf(raw) {
+    const out = {};
+    if (raw == null)
+        return out;
+    if (typeof raw === 'string') {
+        try {
+            return kgOptionsOf(JSON.parse(raw));
+        }
+        catch {
+            return {};
+        }
+    }
+    if (Array.isArray(raw)) {
+        raw.forEach((x, i) => {
+            if (x == null)
+                return;
+            if (typeof x === 'string') {
+                out[String.fromCharCode(65 + i)] = x;
+                return;
+            }
+            const k = String((x.key != null && String(x.key) !== '') ? x.key : String.fromCharCode(65 + i));
+            const txt = (x.text != null && String(x.text) !== '') ? x.text : (x.label != null ? x.label : (x.html != null ? x.html : ''));
+            out[k] = String(txt == null ? '' : txt);
+        });
+        return out;
+    }
+    if (typeof raw === 'object') {
+        Object.keys(raw).forEach((k) => {
+            const v = raw[k];
+            if (v != null && typeof v === 'object') {
+                const t = (v.text != null && String(v.text) !== '') ? v.text : (v.label != null ? v.label : (v.html != null ? v.html : ''));
+                out[k] = String(t == null ? '' : t);
+            }
+            else
+                out[k] = String(v == null ? '' : v);
+        });
+    }
+    return out;
+}
+/** kg-UI-02：题型中文化（'multi'→多选题 / 'single'→单选题；子类型中文名原样保留） */
+export function kgTypeLabel(type) {
+    const t = String(type == null ? '' : type).trim();
+    if (!t)
+        return '';
+    const map = { single: '单选题', multi: '多选题', multiple: '多选题', judge: '判断题', true_false: '判断题', '单选': '单选题', '多选': '多选题', '判断': '判断题' };
+    return map[t] || map[t.toLowerCase()] || t;
+}
+/** kg-UI-03：是否多选题（用于「可多选」提示与多选作答） */
+export function kgIsMultiType(type) {
+    const t = String(type == null ? '' : type).trim().toLowerCase();
+    return t === 'multi' || t === 'multiple' || t === '多选' || t === '多选题';
+}
+/** kg-UI-04：多选字母集合切换（返回排序后的字母串，如 'ACD'；单选场景同样可用） */
+export function kgToggleLetters(cur, L) {
+    const s = new Set(String(cur == null ? '' : cur).toUpperCase().split(''));
+    const k = String(L == null ? '' : L).toUpperCase();
+    if (k) {
+        if (s.has(k))
+            s.delete(k);
+        else
+            s.add(k);
+    }
+    return Array.from(s).sort().join('');
+}
+
 /**
  * cycle-52 状态管理收敛：localStorage 唯一门面。
  *

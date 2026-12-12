@@ -663,7 +663,10 @@ async function coreApi(path, params, post, method, wsRaw, port) {
         if (!q || !q.correctAnswer)
             return { error: '缺少题目对象（需含 correctAnswer）' };
         const answer = (post.answer || '').toUpperCase().trim();
-        const isCorrect = answer === q.correctAnswer;
+        // kg-UI-12：多选答案顺序无关（点选顺序任意 → 'ADC' 与 'ACD' 同义）
+        const letterSet = (s) => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z]/g, '').split('').filter((c, i, a) => a.indexOf(c) === i).sort().join('');
+        const rightRaw = String(q.correctAnswer || '').toUpperCase().trim();
+        const isCorrect = answer === rightRaw || (letterSet(answer).length > 1 && letterSet(answer) === letterSet(rightRaw));
         const progress = domains.store.loadProgress(wsRaw || undefined);
         if (post.label && !progress.label)
             progress.label = post.label;

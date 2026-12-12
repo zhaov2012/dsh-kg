@@ -1009,6 +1009,45 @@ export function putStudyEvent(db, ev) {
     }
 }
 /**
+ * ── v1.0.6 做过题去重（用户报「做过的题以后还会做到吗」）──
+ *
+ * 抽题侧此前**完全不看学习历史**（poolApi 候选层只有 module/category/kadian/source 过滤），
+ * 用户做完一轮练习后同批题会被反复抽到。本函数把 `study_event` 流水折成
+ * 「最近 N 天内做过的 canonical_id 集合」，供抽题层做候选排除。
+ *
+ * ── 语义定界（三条，改动前必读）──
+ *   · **只排做对的**（onlyCorrect）：做错的题必须能被再抽到——错题回炉是 SRS 的核心
+ *     价值，排除做错题等于切断回炉链路。申论（essay/essay_article）is_correct 为 NULL，
+ *     故申论去重要显式传 onlyCorrect=false（「写过就不推」而非「写对才不推」）。
+ *   · **按 ws 隔离**：口径与 /api/check 的写入口径一致（store.wsKey(wsRaw)）。
+ *   · **窗口有限**：默认 30 天。超过窗口的题重新进入候选池（长期不看会忘，
+ *     允许复现是刻意设计，不是缺陷）。
+ *
+ * 崩溃安全：任何异常/无库都返回空集 → 去重自动退化为旧行为，绝不影响抽题主链路。
+ */
+export function recentDoneIds(db, ws, days = 30, onlyCorrect = true) {
+    const out = new Set();
+    if (!db || !ws)
+        return out;
+    const d = Math.max(1, Math.min(3650, Number(days) || 30));
+    try {
+        const since = new Date(Date.now() - d * 86400000).toISOString();
+        const sql = 'SELECT DISTINCT canonical_id FROM study_event'
+            + ' WHERE LENGTH(canonical_id) > 0 AND at >= ? AND ws = ?'
+            + (onlyCorrect ? ' AND is_correct = 1' : '');
+        const rows = db.prepare(sql).all(since, String(ws));
+        for (const r of rows) {
+            const cid = String((r && r.canonical_id) || '');
+            if (cid)
+                out.add(cid);
+        }
+    }
+    catch {
+        return new Set();
+    }
+    return out;
+}
+/**
  * ══ cycle-60 管理数据镜像写（双写期：progress.json 仍是读侧权威）══
  *
  * 把 per-ws progress 对象的管理域镜像进 .kaogong.db：

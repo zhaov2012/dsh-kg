@@ -26,6 +26,8 @@ import { resolve, extname, dirname, sep } from 'node:path';
 import { poolListPapers, poolLoadPaper } from './poolPaper.js';
 import { poolBuildTopicTree, poolEssayList, buildTopicsFromPool } from './poolTopics.js';
 import { ensureDomain } from './dataGate.js';
+// v1.0.6：整卷/申论落流水（做完的题从此有痕迹，供抽题去重）
+import { poolDb, putStudyEvent, enqueueUserWrite, recentDoneIds } from '../adapters/poolDb.js';
 import { imageMime } from '../shared/media.js';
 /** T-022：Object.entries 在动态对象上会退化为 unknown，统一走此辅助保持 any 语义 */
 const entries = (o) => Object.entries(o || {});
@@ -106,6 +108,11 @@ function rewriteImages(text, paperId, mountPath) {
  */
 export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }) {
     const { loadProgress, saveProgress } = store;
+    /**
+     * v1.0.6 流水租户键：口径与 /api/check 的写入一致（store.wsKey(wsRaw)）。
+     * 独立成一行是为了让「写流水」与「读去重」两处永远同源（R20 跨租户污染防线）。
+     */
+    const wsOf = (wsRaw) => (typeof store.wsKey === 'function' ? store.wsKey(wsRaw) : '');
     /** 单卷读取（唯一路径：池） */
     const loadPaperSafe = (id) => poolLoadPaper(id);
     /** 确保 paper 域就绪（按需摄入 gwy-zhenti）；返回未就绪信息（undefined = 就绪） */
@@ -205,10 +212,16 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
         if (path === '/api/essay/list' && method === 'GET') {
             const wantType = params.get('type') || '';
             const limit = Math.min(60, parseInt(params.get('limit') || '20'));
-            let out = poolEssayList(wantType, limit);
+            // v1.0.6 申论去重：写过的不再推（申论无对错，故 onlyCorrect=false）
+            let doneEssay = new Set();
+            try {
+                doneEssay = recentDoneIds(poolDb(), wsOf(wsRaw), 90, false);
+            }
+            catch { /* 去重不可用 → 不退重（旧行为），不阻断列表 */ }
+            let out = poolEssayList(wantType, limit, doneEssay);
             if (!out.total) {
                 const g = await ensurePaper();
-                out = poolEssayList(wantType, limit);
+                out = poolEssayList(wantType, limit, doneEssay);
                 if (!out.total)
                     return notReady(g, out);
             }
@@ -245,6 +258,23 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
             if (progress.essayRecords.length > 200)
                 progress.essayRecords = progress.essayRecords.slice(-200);
             saveProgress(wsRaw, progress);
+            // v1.0.6：申论也落 study_event（此前只写 essayRecords，练习抽题侧完全看不到
+            // 「这道申论写过了」→ 同一题被反复推）。isCorrect 传 null = 申论无对错，
+            // 由 recentDoneIds(..., onlyCorrect=false) 捞取。
+            try {
+                const ev = {
+                    ws: wsOf(wsRaw), qid: String((question && question.qid) || ''),
+                    canonicalId: String((question && question.canonicalId) || ''),
+                    module: '申论', kadian: '', action: 'essay',
+                    userAnswer: answer.slice(0, 2000), correctAnswer: '',
+                    isCorrect: null, box: null, consecutive: null, durationMs: null,
+                };
+                enqueueUserWrite(() => { try {
+                    putStudyEvent(poolDb(), ev);
+                }
+                catch { /* 流水丢失不影响判分 */ } });
+            }
+            catch { /* 入队失败静默 */ }
             return { ...result, progress: { essays: progress.essayRecords.length } };
         }
         // 申论历史
@@ -277,6 +307,21 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
             if (progress.essayRecords.length > 200)
                 progress.essayRecords = progress.essayRecords.slice(-200);
             saveProgress(wsRaw, progress);
+            // v1.0.6：大作文同样落流水（action 区分 essay_article，便于区分「小题」与「大作文」）
+            try {
+                const ev = {
+                    ws: wsOf(wsRaw), qid: String((question && question.qid) || ''),
+                    canonicalId: String((question && question.canonicalId) || ''),
+                    module: '申论', kadian: '', action: 'essay_article',
+                    userAnswer: answer.slice(0, 2000), correctAnswer: '',
+                    isCorrect: null, box: null, consecutive: null, durationMs: null,
+                };
+                enqueueUserWrite(() => { try {
+                    putStudyEvent(poolDb(), ev);
+                }
+                catch { /* 流水丢失不影响判分 */ } });
+            }
+            catch { /* 入队失败静默 */ }
             return { ...result, progress: { essays: progress.essayRecords.length } };
         }
         // ── T-016 整卷模考 ──
@@ -325,6 +370,15 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
             const byType = {};
             let correct = 0, answered = 0, scored = 0, totalScore = 0;
             const detail = [];
+            /**
+             * v1.0.6：整卷交卷逐题落 study_event（用户报「做过的题以后还会做到吗」）。
+             *
+             * 此前整卷只写 examRecords（一次整卷一条摘要），**不写 history / study_event /
+             * wrongBook** → 整卷做过的 135 道题在练习抽题侧完全没痕迹，必然被重复抽到。
+             * 现在改成逐题入队（异步队列，不阻塞交卷；单卷 135 条量级可接受）。
+             * 语义：答对 → 进 30 天去重集；答错/未答 → isCorrect=false → 不进（交回错题回炉）。
+             */
+            const examWs = wsOf(wsRaw);
             for (const q of paper.questions || []) {
                 const mine = String(answers[q.no] || '').toUpperCase().trim();
                 const right = String(q.correctAnswer || '').toUpperCase().trim();
@@ -348,6 +402,22 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
                     bt.score += q.score || 0;
                 }
                 detail.push({ no: q.no, type, mine: mine || null, right: right || null, isCorrect, score: q.score || 0 });
+                // 未作答的题不算「做过」——写流水会让它们逃过后续练习（用户其实没练）
+                if (mine) {
+                    try {
+                        const ev = {
+                            ws: examWs, qid: String(q.qid || ''), canonicalId: String(q.canonicalId || ''),
+                            module: String(q.module || ''), kadian: '', action: 'exam',
+                            userAnswer: mine, correctAnswer: right, isCorrect,
+                            box: null, consecutive: null, durationMs: null,
+                        };
+                        enqueueUserWrite(() => { try {
+                            putStudyEvent(poolDb(), ev);
+                        }
+                        catch { /* 流水丢失不影响判分 */ } });
+                    }
+                    catch { /* 入队失败静默 */ }
+                }
             }
             const acc = answered ? Math.round(correct / answered * 100) : 0;
             const modules = entries(byType).map(([t, v]) => ({

@@ -134,15 +134,26 @@ export function buildTopicsFromPool() {
         return [];
     }
 }
-/** /api/essay/list 同形：{total,questions,type}（题型关键词从 stem+requirement 匹配） */
-export function poolEssayList(wantType, limit) {
+/**
+ * /api/essay/list 同形：{total,questions,type}（题型关键词从 stem+requirement 匹配）
+ *
+ * v1.0.6：第 3 参 `doneIds`（Set<canonicalId>）—— 申论写过/做过的题不再重复推给用户
+ * （用户诉求「申论也自动选题」的前提：自动挑的那题不能是刚写过的）。
+ * 与行测去重的差别：申论**没有对错**（is_correct 为 NULL），调用方以 onlyCorrect=false 取集合，
+ * 语义是「写过就不推」而不是「写对才不推」——否则同一道申论题会被无限重复推。
+ * 去重后不足 limit 是可接受的（宁可少推，也不要推重复）。
+ */
+export function poolEssayList(wantType, limit, doneIds) {
     const db = poolDb();
     if (!db)
         return { total: 0, questions: [], type: wantType || 'all' };
     const t = ESSAY_TYPES.find(x => x.key === wantType);
+    const skip = (doneIds && typeof doneIds.has === 'function') ? doneIds : null;
     let rows = [];
     try {
-        rows = db.prepare(`SELECT p.paper_id, p.exam, p.year, p.paper_type paperType, q.q_no no, q.stem, q.score,
+        // v1.0.6：补 q.canonical_id —— 去重与写流水都靠它（选题卡片也一并透出）
+        rows = db.prepare(`SELECT p.paper_id, p.exam, p.year, p.paper_type paperType,
+        q.canonical_id canonicalId, q.q_no no, q.stem, q.score,
         q.requirement, q.related_materials relatedMaterials, q.reference
        FROM question q JOIN paper p ON p.paper_id = q.paper_id
        WHERE p.subject = '申论' ORDER BY p.year DESC, q.q_no LIMIT ?`).all(limit * 8);
@@ -151,17 +162,24 @@ export function poolEssayList(wantType, limit) {
         rows = [];
     }
     const out = [];
+    let skipped = 0;
     for (const r of rows) {
         if (out.length >= limit)
             break;
         if (t && !t.kw.test(String(r.stem || '') + String(r.requirement || '')))
             continue;
+        const cid = String(r.canonicalId || '');
+        if (skip && cid && skip.has(cid)) {
+            skipped++;
+            continue;
+        }
         out.push({
             paperId: r.paper_id, exam: r.exam, year: r.year, paperType: r.paperType, no: Number(r.no || 0),
+            canonicalId: cid,
             stem: String(r.stem || ''), score: r.score == null ? null : Number(r.score),
             requirement: String(r.requirement || ''), relatedMaterials: String(r.relatedMaterials || ''),
             hasReference: !!String(r.reference || ''),
         });
     }
-    return { total: out.length, questions: out, type: wantType || 'all', sourceTier: 'pool' };
+    return { total: out.length, questions: out, type: wantType || 'all', sourceTier: 'pool', skippedDone: skipped };
 }

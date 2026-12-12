@@ -217,14 +217,30 @@ export function parseQuestions(filePath, maxQ = 20) {
  *
  * 兼容性硬约束：返回形状零变化（file/count/questions/error）。
  */
-export function getRandomQuestions(repoRoot, moduleName, count = 1, pool) {
+/**
+ * v1.0.6：第 5 参 `wsRaw` —— 做过题去重的租户键（口径 = store.wsKey，与 /api/check 写入口径一致）。
+ * 缺省 undefined → 不透传 ws → 池侧不退重（旧行为，向后兼容：单测/无 ws 场景不受影响）。
+ * 返回形状零变化（file/count/questions/error），`doneCount` 仅在有去重时附加（可观测）。
+ */
+export function getRandomQuestions(repoRoot, moduleName, count = 1, pool, wsRaw) {
     if (pool && typeof pool.sampleQuestions === 'function') {
-        const r = pool.sampleQuestions({ module: moduleName, count });
+        const r = pool.sampleQuestions({ module: moduleName, count, ws: wsRaw || undefined, doneDays: wsRaw ? 30 : 0 });
         if (r && !r.error && Array.isArray(r.questions) && r.questions.length) {
-            return { file: r.file || '', count: r.questions.length, questions: r.questions, source: 'pool' };
+            const out = { file: r.file || '', count: r.questions.length, questions: r.questions, source: 'pool' };
+            if (r.doneCount) {
+                out.doneCount = r.doneCount;
+                out.doneDays = r.doneDays;
+            }
+            return out;
         }
-        if (r && r.error)
-            return { error: r.error, ready: false };
+        if (r && r.error) {
+            const e = { error: r.error, ready: false };
+            if (r.doneCount) {
+                e.doneCount = r.doneCount;
+                e.doneDays = r.doneDays;
+            }
+            return e;
+        }
     }
     return {
         error: '统一题库未就绪——请到「📦 题库管理」安装题库后在「🗄️ 统一题库」重建',

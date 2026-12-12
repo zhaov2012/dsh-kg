@@ -158,12 +158,19 @@ export function NativePlanView({ api, onGo }) {
     const goPractice = (module) => { if (onGo && module)
         onGo('practice', { module }); };
     // 周期节奏跳转：practice 走模块刷题；exam=整卷答题模式；essay=申论
+    // v1.0.6：essay 带 auto='1' —— 申论改为「自动挑一道没写过的题直入作答」
+    // （用户诉求「申论也自动选题」；用户不必再自己在申论列表里挑题）。
+    // 其余入口保持 onGo(r.go, {}) 把参数决定权留给路由层。
     const goCycle = (r) => {
         if (!onGo || !r || !r.go)
             return;
         if (r.go === 'practice') {
             if (r.module)
                 onGo('practice', { module: r.module });
+            return;
+        }
+        if (r.go === 'essay') {
+            onGo('essay', { auto: '1', type: r.essayType || '' });
             return;
         }
         onGo(r.go, {});
@@ -357,9 +364,25 @@ export function NativePlanView({ api, onGo }) {
                     React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
                         selSched && selSched.examDay
                             ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#ef4444)', color: '#fff', border: 0 }, onClick: () => goCycle((selSched.cycle && selSched.cycle.go) ? selSched.cycle : { go: 'exam' }) }, '📝 整卷日 · 开整卷 ›')
-                            : selSched && selSched.primary
-                                ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => goPractice(selSched.primary) }, '🎯 主攻加深：' + selSched.primary + '（10 题一卷，可连抽）')
-                                : null,
+                            : null,
+                        /**
+                         * v1.0.6 申论入口（用户诉求「申论也自动选题」）：
+                         * 周日节奏是「整卷 #2 + 申论 + 校准」，必须给出写申论的直达按钮——
+                         * 点击走 goCycle({go:'essay'}) → onGo('essay',{auto:'1'}) → 申论视图自动挑一道
+                         * 没写过的题直入作答。判断口径用 cycle.theme 含「申论」或 cycle.go==='essay'，
+                         * 两条都命中才显示（不在纯整卷日堆无关按钮）。
+                         */
+                        selSched && (selSched.examDay || (selSched.cycle && selSched.cycle.go === 'essay')) && (() => {
+                            const cy = selSched.cycle || {};
+                            const hasEssay = cy.go === 'essay' || /申论/.test(String(cy.theme || ''));
+                            if (!hasEssay)
+                                return null;
+                            return React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#8b5cf6,#6366f1)', color: '#fff', border: 0 }, onClick: () => goCycle({ go: 'essay' }) }, '✍️ 申论 · 自动挑题 ›');
+                        })(),
+                        // 非整卷日才给「主攻加深」（整卷日已由上面的整卷按钮占位，避免两个入口抢同一格）
+                        selSched && !selSched.examDay && selSched.primary
+                            ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => goPractice(selSched.primary) }, '🎯 主攻加深：' + selSched.primary + '（10 题一卷，可连抽）')
+                            : null,
                         React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setDay(sel.day) }, '📌 设为今天（D' + sel.day + '）'),
                         React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setSelDay(curDay) }, '跳到今天（D' + curDay + '）'),
                         React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setSelDay(null) }, '收起')))))) : null,

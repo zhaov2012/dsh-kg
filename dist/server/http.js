@@ -648,11 +648,12 @@ async function coreApi(path, params, post, method, wsRaw, port) {
         // ⚠️ 兼容硬约束：响应形状零变化（options/correctAnswer/stem 的 kgimg:// 占位全保留）。
         const mod = params.get('module') || '判断推理';
         const cnt = parseInt(params.get('count') || params.get('limit') || '1');
-        let out = getRandomQuestions(domains.root, mod, cnt, domains.poolApi);
+        // v1.0.6：透传 wsRaw —— 练习抽题排除「最近 30 天做对过」的题（口径 store.wsKey）
+        let out = getRandomQuestions(domains.root, mod, cnt, domains.poolApi, wsRaw);
         if (out && out.error) {
             const g = await ensureDomain('question', domains.dataCtx);
             if (g.ready)
-                out = getRandomQuestions(domains.root, mod, cnt, domains.poolApi);
+                out = getRandomQuestions(domains.root, mod, cnt, domains.poolApi, wsRaw);
             if (out && out.error)
                 return { ...out, questions: [], ingesting: !!g.ingesting, hint: g.hint || out.error };
         }

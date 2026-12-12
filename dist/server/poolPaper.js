@@ -132,7 +132,10 @@ export function poolLoadPaper(paperId) {
     }
     let rows = [];
     try {
-        rows = db.prepare(`SELECT q_no no, stem, options, answer correct_answer, analysis, score,
+        // v1.0.6：补 canonical_id / qid / module —— 整卷交卷要按题写 study_event 流水
+        // （此前整卷做题在练习抽题里完全没痕迹，是「做过的题还会做到」最严重的一环）。
+        rows = db.prepare(`SELECT canonical_id, qid, module,
+      q_no no, stem, options, answer correct_answer, analysis, score,
       requirement, reference, related_materials relatedMaterials, group_material groupMaterial,
       material_mid, qtype
       FROM question WHERE paper_id=? ORDER BY q_no`).all(paperId);
@@ -150,6 +153,9 @@ export function poolLoadPaper(paperId) {
             options = {};
         }
         return {
+            // v1.0.6 身份三件套：写流水与去重都靠 canonicalId（空串时写入口径自动降级）
+            canonicalId: String(r.canonical_id || ''), qid: String(r.qid || ''),
+            module: String(r.module || ''),
             no: Number(r.no || 0), stem: String(r.stem || ''), type: String(r.qtype || ''), options,
             correctAnswer: String(r.correct_answer || ''),
             score: r.score == null ? null : Number(r.score),

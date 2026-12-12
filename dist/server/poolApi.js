@@ -19,7 +19,7 @@
  *   既有端点字段零删改；新能力全部走 `/api/pool/*`。
  *   任何异常收敛为 `{ error }`（HTTP 200），绝不向路由层冒泡（崩溃安全纪律）。
  */
-import { poolDb, poolDbStatus, poolStats, poolDbBytes, getMeta, getCachedStats, invalidateStatsCache, studyEventStats, POOL_TABLES, POOL_SCHEMA_VERSION, setRebuilding, withReadConnAsync, isRebuilding } from '../adapters/poolDb.js';
+import { poolDb, poolDbStatus, poolStats, poolDbBytes, getMeta, getCachedStats, invalidateStatsCache, studyEventStats, POOL_TABLES, POOL_SCHEMA_VERSION, setRebuilding, withReadConnAsync, isRebuilding, recentDoneIds } from '../adapters/poolDb.js';
 // v9：抽题配额与加权抽样收敛到内核（唯一事实源，srs 与本域共用）
 // weaknessWeight 一并从内核取（cycle-50 起公式单一事实源，勿在此另起一行 import）
 import { quotaPlan, weightedPickIndex, moduleWeakness, weaknessWeight } from '../shared/kernel.js';
@@ -287,6 +287,32 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
                 if (cols.length)
                     where.push('(' + cols.map(c => `LENGTH(${c}) > 0`).join(' OR ') + ')');
             }
+            /**
+             * ── v1.0.6 做过题去重（用户报「做过的题以后还会做到吗」）──
+             *
+             * 旧行为：候选层只有 module/category/kadian/source 过滤，**完全不看学习历史**
+             * → 做完一轮练习后同批题被反复抽到（整卷更严重：整卷交卷此前根本不写流水）。
+             * 新行为：把「该 ws 最近 doneDays 天**做对**过的 canonical_id」从候选层排除。
+             *
+             * 三条定界（与 poolDb.recentDoneIds 的注释同源）：
+             *   ① **做错的不排除**——错题回炉是 SRS 的核心价值，排除做错题等于切断回炉；
+             *   ② 按 ws 隔离，口径 = /api/check 的写入口径（store.wsKey）；
+             *   ③ 窗口有限（默认 30 天），超出窗口的题会重新进池（长期不看本来就会忘）。
+             *
+             * 兜底：无库/无 ws/异常 → doneSet 为空 → 行为退化为旧版（绝不阻断抽题）。
+             * 参数 `?doneDays=0` 可显式关闭（对比新旧行为、回归测试用）。
+             *
+             * 注意：此处必须在 `const w` **之前** push ——w 是插入前拼好的快照。
+             */
+            const doneDays = Math.max(0, Math.min(365, parseInt(params.get('doneDays') || '30') || 0));
+            const doneWs = (typeof store.wsKey === 'function') ? store.wsKey(wsRaw) : '';
+            const doneSet = doneDays > 0 ? recentDoneIds(db, doneWs, doneDays, true) : new Set();
+            if (doneSet.size) {
+                // 变量上限护栏（SQLite 老构建 999；现代 32766）——超额只排前 5000 条
+                const doneArr = Array.from(doneSet).slice(0, 5000);
+                where.push('canonical_id NOT IN (' + doneArr.map(() => '?').join(',') + ')');
+                args.push(...doneArr);
+            }
             const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
             // 候选集上限：分层抽题不需要全表扫（性能守卫——研究 13 §4.4「检索响应 < 50ms」）。
             //
@@ -359,6 +385,10 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
                 for (let i = 0; i < pool.length && added < imgQuota * 2; i++) {
                     const r = pool[Math.floor(Math.random() * pool.length)];
                     const cid = String(r.canonical_id);
+                    // v1.0.6 去重：带图补捞走的是内存缓存（绕过上面的 SQL NOT IN）→ 必须在此二次过滤，
+                    // 否则「做对过的带图题」照样被补进来（去重对带图题失效）。
+                    if (doneSet.size && doneSet.has(cid))
+                        continue;
                     if (!ids.has(cid)) {
                         cand.push({ canonical_id: cid, module: r.module, stem: '' });
                         ids.add(cid);
@@ -367,7 +397,14 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
                 }
             }
             if (!cand.length)
-                return { questions: [], count: 0, fallback: false, hint: '统一池内无匹配题（放宽 module/kadian 过滤）' };
+                return {
+                    questions: [], count: 0, fallback: false,
+                    // v1.0.6：候选被去重清空时说清楚原因（否则用户只看到「池内无匹配题」，以为是题库坏了）
+                    hint: doneSet.size
+                        ? '最近 ' + doneDays + ' 天做对过的题已从候选排除（共 ' + doneSet.size + ' 题）；可放宽模块/考点过滤，或把「去重天数」调小'
+                        : '统一池内无匹配题（放宽 module/kadian 过滤）',
+                    doneCount: doneSet.size,
+                };
             // 权重：按模块弱点（SRS 同源 1/(rate+0.15)）× 同题多出处加成（跨源聚合优先）
             const prog = loadProgress(wsRaw);
             const byModule = (prog && prog.byModule) || {};
@@ -465,8 +502,10 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
             }
             return {
                 questions, count: questions.length, source, module: moduleName, kadian,
-                strategy: '模块弱点（SRS 1/(rate+0.15)）× 多出处加成',
+                strategy: '模块弱点（SRS 1/(rate+0.15)）× 多出处加成' + (doneSet.size ? ' × 去重（排除近 ' + doneDays + ' 天做对过的题）' : ''),
                 candidates: cand.length,
+                // v1.0.6 去重可观测：UI 可据此提示「已为你避开 N 道做过的题」
+                doneCount: doneSet.size, doneDays,
             };
         }
         /* ── GET /api/pool/search（跨源统一检索 + 去重聚合）── */
@@ -1103,7 +1142,16 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
             })();
         });
     }
-    function sampleQuestions({ module, count }) {
+    /**
+     * 抽题入口（练习 / SRS 回炉 / 目录兜底共用）。
+     *
+     * v1.0.6：新增 `ws` / `doneDays` 两个可选项 —— 用户报「做过的题以后还会做到吗」，
+     * 旧实现连**参数位**都没有（抽题完全无 ws 概念），故去重只能从这一层打通：
+     * `ws` 由 /api/questions、srs 传入（口径 store.wsKey），`doneDays=0` 关闭去重。
+     * 去重条件必须加在 `const w` 之前 —— w 是插入前拼好的快照，四层配额查询
+     * （材料组/带图/五维/兜底）与首查共用同一份 where/args。
+     */
+    function sampleQuestions({ module, count, ws, doneDays }) {
         const db = requireDb();
         if (!db)
             return { error: '统一池未就绪（先 POST /api/pool/rebuild）' };
@@ -1113,6 +1161,14 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
         if (module && module !== 'all') {
             where.push('module = ?');
             args.push(module);
+        }
+        // v1.0.6 做过题去重（与 /api/pool/questions 同一语义：只排做对的、按 ws、窗口有限）
+        const dDays = doneDays == null ? 30 : Math.max(0, Math.min(365, Number(doneDays) || 0));
+        const doneSet = (dDays > 0 && ws) ? recentDoneIds(db, String(ws), dDays, true) : new Set();
+        if (doneSet.size) {
+            const doneArr = Array.from(doneSet).slice(0, 5000);
+            where.push('canonical_id NOT IN (' + doneArr.map(() => '?').join(',') + ')');
+            args.push(...doneArr);
         }
         const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
         const joinWhere = (extra) => {
@@ -1135,7 +1191,13 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
             return { error: '统一池查询失败' };
         }
         if (!rows.length)
-            return { error: '统一池内无匹配题（module=' + (module || 'all') + '）' };
+            return {
+                error: doneSet.size
+                    ? ('最近 ' + dDays + ' 天做对过的题已排除（' + doneSet.size + ' 题），该范围（module=' + (module || 'all') + '）内已无可抽新题')
+                    : ('统一池内无匹配题（module=' + (module || 'all') + '）'),
+                doneCount: doneSet.size,
+                doneDays: dDays,
+            };
         // ── cycle-42 根治（研究 22 §1）：两级**确定性**配额，替代概率性候选窗口 ──
         // 旧设计两层随机漏空：① 候选池 ORDER BY RANDOM() n*3 行——带图 15% 时 18 行候选
         // 可能 0 带图；② 补捞条件 richCount < n/2 又被「带五维但无图」题（5599 条，69%）
@@ -1310,10 +1372,10 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
             }
         }
         if (!picked.length)
-            return { error: '统一池内无可用题' };
+            return { error: doneSet.size ? ('统一池内无可用题（已排除近 ' + dDays + ' 天做对过的 ' + doneSet.size + ' 题）') : '统一池内无可用题', doneCount: doneSet.size, doneDays: dDays };
         const file = picked[0] && picked[0].paperFile ? String(picked[0].paperFile) : 'pool';
         // v9：配额计划随响应透出（白盒/测试可直接断言「每层拿到多少名额」）
-        return { file, count: picked.length, questions: picked, quota: { total: n, plan, layers: ['material', 'image', 'dims', 'fallback'] } };
+        return { file, count: picked.length, questions: picked, quota: { total: n, plan, layers: ['material', 'image', 'dims', 'fallback'] }, doneCount: doneSet.size, doneDays: dDays };
     }
     return {
         handle: handlePoolApi,

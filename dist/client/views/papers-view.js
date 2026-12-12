@@ -773,7 +773,7 @@ export function TopicMethodHub({ api }) {
                 '上方花生十三体系同样需要先在「📦 题库管理」安装必选包 huasheng13，未装时上方会显示安装引导）'),
             showLegacy ? React.createElement(TopicMethodView, { key: 'topic-method-legacy', api: api }) : null)));
 }
-export function NativeEssayView({ api, initialType = '' }) {
+export function NativeEssayView({ api, initialType = '', initialAuto }) {
     const [type, setType] = React.useState(initialType || '');
     const [list, setList] = React.useState(null);
     const [cur, setCur] = React.useState(null);
@@ -833,6 +833,40 @@ export function NativeEssayView({ api, initialType = '' }) {
         api('/essay/list?limit=40' + (t ? '&type=' + encodeURIComponent(t) : '')).then(setList).catch(() => setList({ questions: [] }));
     }, [api]);
     React.useEffect(() => { load(initialType || ''); }, [load]);
+    /**
+     * v1.0.6（用户诉求「申论也自动选题」）：把「打开某题」的六步收敛成一个函数。
+     * 列表点击与自动选题**共用同一路径**——两处各写一遍状态重置必然漂移
+     * （行测整卷 kg-UI-16 自动开考就是这么收敛的，同族做法）。
+     */
+    const openEssay = React.useCallback((q) => {
+        if (!q)
+            return;
+        setCur(q);
+        setAnswer(readDraft(q));
+        setResult(null);
+        setPaperDetail(null);
+        setShowMaterials(true);
+        setCollapsedMats({});
+        api('/paper?id=' + encodeURIComponent(q.paperId)).then((d) => setPaperDetail(d)).catch(() => setPaperDetail({ materials: [] }));
+    }, [api]);
+    /**
+     * 申论自动选题（一次性守卫，与行测整卷同一模式）：
+     * 带 `initialAuto` 进来 → 列表就绪即自动打开第一题，用户不必自己在列表里点。
+     * 服务端 /api/essay/list 已按「写过的不再推」过滤（doneIds），故第一条通常是没写过的。
+     * 守卫保证：用户点「← 返回题目列表」后不会又被弹回题里（只自动一次）。
+     */
+    const essayAutoRef = React.useRef(false);
+    React.useEffect(() => {
+        if (!initialAuto)
+            return;
+        if (essayAutoRef.current)
+            return;
+        const qs = (list && list.questions) || [];
+        if (!qs.length)
+            return;
+        essayAutoRef.current = true;
+        openEssay(qs[0]);
+    }, [initialAuto, list, openEssay]);
     const submit = async () => {
         if (!answer.trim() || !cur)
             return;
@@ -952,15 +986,7 @@ export function NativeEssayView({ api, initialType = '' }) {
         React.createElement(Card, { title: '✍️ 申论练习' + (list ? '（' + (list.questions || []).length + ' 题）' : '') },
             React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' } }, ['', '概括', '分析', '对策', '应用文', '大作文'].map(t => React.createElement("button", { key: t || 'all', style: { ...KV_BTN, ...(type === t ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => load(t) }, t || '全部'))),
             !list ? React.createElement(KgLoad, { label: "\u52A0\u8F7D\u4E2D\u2026" }) : null,
-            list ? (list.questions || []).map((q, i) => React.createElement("div", { key: i, style: { padding: '9px 11px', borderRadius: 9, marginBottom: 5, background: 'rgba(148,163,184,.06)', cursor: 'pointer', fontSize: 12.5, lineHeight: 1.65 }, onClick: () => {
-                    setCur(q);
-                    setAnswer(readDraft(q));
-                    setResult(null);
-                    setPaperDetail(null);
-                    setShowMaterials(true);
-                    setCollapsedMats({});
-                    api('/paper?id=' + encodeURIComponent(q.paperId)).then((d) => setPaperDetail(d)).catch(() => setPaperDetail({ materials: [] }));
-                } },
+            list ? (list.questions || []).map((q, i) => React.createElement("div", { key: i, style: { padding: '9px 11px', borderRadius: 9, marginBottom: 5, background: 'rgba(148,163,184,.06)', cursor: 'pointer', fontSize: 12.5, lineHeight: 1.65 }, onClick: () => openEssay(q) },
                 React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 3, flexWrap: 'wrap' } },
                     React.createElement("span", { style: KV_TAG }, String(q.year)),
                     React.createElement("span", { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, q.paperType),

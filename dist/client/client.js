@@ -3647,7 +3647,7 @@ function TopicMethodHub({ api }) {
                 '上方花生十三体系同样需要先在「📦 题库管理」安装必选包 huasheng13，未装时上方会显示安装引导）'),
             showLegacy ? React.createElement(TopicMethodView, { key: 'topic-method-legacy', api: api }) : null)));
 }
-function NativeEssayView({ api, initialType = '' }) {
+function NativeEssayView({ api, initialType = '', initialAuto }) {
     const [type, setType] = React.useState(initialType || '');
     const [list, setList] = React.useState(null);
     const [cur, setCur] = React.useState(null);
@@ -3707,6 +3707,40 @@ function NativeEssayView({ api, initialType = '' }) {
         api('/essay/list?limit=40' + (t ? '&type=' + encodeURIComponent(t) : '')).then(setList).catch(() => setList({ questions: [] }));
     }, [api]);
     React.useEffect(() => { load(initialType || ''); }, [load]);
+    /**
+     * v1.0.6（用户诉求「申论也自动选题」）：把「打开某题」的六步收敛成一个函数。
+     * 列表点击与自动选题**共用同一路径**——两处各写一遍状态重置必然漂移
+     * （行测整卷 kg-UI-16 自动开考就是这么收敛的，同族做法）。
+     */
+    const openEssay = React.useCallback((q) => {
+        if (!q)
+            return;
+        setCur(q);
+        setAnswer(readDraft(q));
+        setResult(null);
+        setPaperDetail(null);
+        setShowMaterials(true);
+        setCollapsedMats({});
+        api('/paper?id=' + encodeURIComponent(q.paperId)).then((d) => setPaperDetail(d)).catch(() => setPaperDetail({ materials: [] }));
+    }, [api]);
+    /**
+     * 申论自动选题（一次性守卫，与行测整卷同一模式）：
+     * 带 `initialAuto` 进来 → 列表就绪即自动打开第一题，用户不必自己在列表里点。
+     * 服务端 /api/essay/list 已按「写过的不再推」过滤（doneIds），故第一条通常是没写过的。
+     * 守卫保证：用户点「← 返回题目列表」后不会又被弹回题里（只自动一次）。
+     */
+    const essayAutoRef = React.useRef(false);
+    React.useEffect(() => {
+        if (!initialAuto)
+            return;
+        if (essayAutoRef.current)
+            return;
+        const qs = (list && list.questions) || [];
+        if (!qs.length)
+            return;
+        essayAutoRef.current = true;
+        openEssay(qs[0]);
+    }, [initialAuto, list, openEssay]);
     const submit = async () => {
         if (!answer.trim() || !cur)
             return;
@@ -3826,15 +3860,7 @@ function NativeEssayView({ api, initialType = '' }) {
         React.createElement(Card, { title: '✍️ 申论练习' + (list ? '（' + (list.questions || []).length + ' 题）' : '') },
             React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' } }, ['', '概括', '分析', '对策', '应用文', '大作文'].map(t => React.createElement("button", { key: t || 'all', style: { ...KV_BTN, ...(type === t ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => load(t) }, t || '全部'))),
             !list ? React.createElement(KgLoad, { label: "\u52A0\u8F7D\u4E2D\u2026" }) : null,
-            list ? (list.questions || []).map((q, i) => React.createElement("div", { key: i, style: { padding: '9px 11px', borderRadius: 9, marginBottom: 5, background: 'rgba(148,163,184,.06)', cursor: 'pointer', fontSize: 12.5, lineHeight: 1.65 }, onClick: () => {
-                    setCur(q);
-                    setAnswer(readDraft(q));
-                    setResult(null);
-                    setPaperDetail(null);
-                    setShowMaterials(true);
-                    setCollapsedMats({});
-                    api('/paper?id=' + encodeURIComponent(q.paperId)).then((d) => setPaperDetail(d)).catch(() => setPaperDetail({ materials: [] }));
-                } },
+            list ? (list.questions || []).map((q, i) => React.createElement("div", { key: i, style: { padding: '9px 11px', borderRadius: 9, marginBottom: 5, background: 'rgba(148,163,184,.06)', cursor: 'pointer', fontSize: 12.5, lineHeight: 1.65 }, onClick: () => openEssay(q) },
                 React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 3, flexWrap: 'wrap' } },
                     React.createElement("span", { style: KV_TAG }, String(q.year)),
                     React.createElement("span", { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, q.paperType),
@@ -9810,12 +9836,19 @@ function NativePlanView({ api, onGo }) {
     const goPractice = (module) => { if (onGo && module)
         onGo('practice', { module }); };
     // 周期节奏跳转：practice 走模块刷题；exam=整卷答题模式；essay=申论
+    // v1.0.6：essay 带 auto='1' —— 申论改为「自动挑一道没写过的题直入作答」
+    // （用户诉求「申论也自动选题」；用户不必再自己在申论列表里挑题）。
+    // 其余入口保持 onGo(r.go, {}) 把参数决定权留给路由层。
     const goCycle = (r) => {
         if (!onGo || !r || !r.go)
             return;
         if (r.go === 'practice') {
             if (r.module)
                 onGo('practice', { module: r.module });
+            return;
+        }
+        if (r.go === 'essay') {
+            onGo('essay', { auto: '1', type: r.essayType || '' });
             return;
         }
         onGo(r.go, {});
@@ -10009,9 +10042,25 @@ function NativePlanView({ api, onGo }) {
                     React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
                         selSched && selSched.examDay
                             ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#ef4444)', color: '#fff', border: 0 }, onClick: () => goCycle((selSched.cycle && selSched.cycle.go) ? selSched.cycle : { go: 'exam' }) }, '📝 整卷日 · 开整卷 ›')
-                            : selSched && selSched.primary
-                                ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => goPractice(selSched.primary) }, '🎯 主攻加深：' + selSched.primary + '（10 题一卷，可连抽）')
-                                : null,
+                            : null,
+                        /**
+                         * v1.0.6 申论入口（用户诉求「申论也自动选题」）：
+                         * 周日节奏是「整卷 #2 + 申论 + 校准」，必须给出写申论的直达按钮——
+                         * 点击走 goCycle({go:'essay'}) → onGo('essay',{auto:'1'}) → 申论视图自动挑一道
+                         * 没写过的题直入作答。判断口径用 cycle.theme 含「申论」或 cycle.go==='essay'，
+                         * 两条都命中才显示（不在纯整卷日堆无关按钮）。
+                         */
+                        selSched && (selSched.examDay || (selSched.cycle && selSched.cycle.go === 'essay')) && (() => {
+                            const cy = selSched.cycle || {};
+                            const hasEssay = cy.go === 'essay' || /申论/.test(String(cy.theme || ''));
+                            if (!hasEssay)
+                                return null;
+                            return React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#8b5cf6,#6366f1)', color: '#fff', border: 0 }, onClick: () => goCycle({ go: 'essay' }) }, '✍️ 申论 · 自动挑题 ›');
+                        })(),
+                        // 非整卷日才给「主攻加深」（整卷日已由上面的整卷按钮占位，避免两个入口抢同一格）
+                        selSched && !selSched.examDay && selSched.primary
+                            ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => goPractice(selSched.primary) }, '🎯 主攻加深：' + selSched.primary + '（10 题一卷，可连抽）')
+                            : null,
                         React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setDay(sel.day) }, '📌 设为今天（D' + sel.day + '）'),
                         React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setSelDay(curDay) }, '跳到今天（D' + curDay + '）'),
                         React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setSelDay(null) }, '收起')))))) : null,
@@ -10405,7 +10454,9 @@ function auditViewMeta() {
                 pool: { comp: NativePoolView, key: t => 'pl' + t + JSON.stringify(viewParams), props: () => ({ api, onGo: go, initialModule: viewParams.module || '', initialCategory: viewParams.category || '', initialQuery: viewParams.q || '' }) },
                 huasheng13: { comp: NativeHuasheng13View, key: t => 'hs13' + t + String(viewParams.section || ''), props: () => ({ api, initialSection: viewParams.section || '', onGo: go }) },
                 topics: { comp: NativeTopicsView, key: t => 'tp' + t + JSON.stringify(viewParams), props: () => ({ api, onGo: go, initialModule: viewParams.module || '', initialTab: viewParams.tab || '' }) },
-                essay: { comp: NativeEssayView, key: t => 'es' + t + JSON.stringify(viewParams), props: () => ({ api, onGo: go, initialType: viewParams.type || '' }) },
+                // v1.0.6：initialAuto —— 「开申论」类入口（周计划 rhythm / 整卷日衔接）带 auto=1 时
+                // 自动挑一道没写过的申论题直入作答，不再让用户在列表里自己挑。
+                essay: { comp: NativeEssayView, key: t => 'es' + t + JSON.stringify(viewParams), props: () => ({ api, onGo: go, initialType: viewParams.type || '', initialAuto: viewParams.auto === '1' || viewParams.auto === true }) },
                 // cycle-46（用户确认项①·幽灵视图补齐）：plan/search/method 在 manifest 声明、
                 // 服务端端点全部存活，但无路由无页面（声明漂移第四形态）。补齐为真页面，
                 // 视图组件在 views/plan-view.tsx（懒 import 经 bundler 静态编译）。

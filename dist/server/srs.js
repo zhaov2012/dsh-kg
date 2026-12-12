@@ -175,7 +175,9 @@ export function makeSrsApi({ repoRoot, store, pool, dataCtx }) {
             mod = idx >= 0 ? mods[idx] : mods[0];
         }
         // cycle-34 阶段 1（I5/KERNEL-05）：存储层优先供数（统一池就绪时不直读第三方 md）
-        const picked = getRandomQuestions(repoRoot, mod, count, pool);
+        // v1.0.6：透传 wsRaw —— 回炉的「无错题兜底」同样排除最近做对过的题（做错的题不排除，
+        // 它们走上面的到期队列，去重不会切断回炉链路）。
+        const picked = getRandomQuestions(repoRoot, mod, count, pool, wsRaw);
         if (picked.questions) {
             picked.srs = true;
             picked.mode = 'weighted';

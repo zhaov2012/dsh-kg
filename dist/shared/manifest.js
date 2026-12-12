@@ -21,7 +21,7 @@ export const pageRank = kernelPageRank;
  */
 // ── 能力清单（与 index.js / client.js / ui 实际注册保持同步）──
 export const CAPABILITIES = {
-    plugin: { id: 'kg', name: 'dsh-kg', version: '1.0.1', mode: 'offline-first' },
+    plugin: { id: 'kg', name: 'dsh-kg', version: '1.0.2', mode: 'offline-first' },
     // 宿主 UI 双入口（client 半注册；图谱与可观测面板消费此声明）
     entries: [
         { id: 'panel', kind: 'left-immersive', slots: ['sidebar.panellist', 'main'], desc: '左栏图标 + 中央全屏原生面板（同源路由渲染）' },

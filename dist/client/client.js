@@ -9827,9 +9827,13 @@ function NativePlanView({ api, onGo }) {
                     React.createElement("div", { style: { fontWeight: 700, fontSize: 12, marginTop: 4 } }, d.theme),
                     React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.5, marginTop: 2 } }, d.content),
                     onGo && d.go
-                        ? (d.go === 'practice' && Array.isArray(d.modules) && d.modules.length
-                            ? React.createElement("div", { style: { display: 'flex', gap: 6, marginTop: 6, flexWrap: 'wrap' } },
-                                d.modules.map((m, mi) => React.createElement("button", { key: 'mg' + mi, className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goPractice(m) }, m + ' 去练 ›')))
+                        ? (d.go === 'practice'
+                            ? React.createElement("div", { style: { marginTop: 6 } },
+                                React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', fontWeight: 700 }, onClick: () => goCycle(d) }, '🎯 主攻 ' + (d.module || '') + ' 去练 ›'),
+                                Array.isArray(d.modules) && d.modules.length > 1
+                                    ? React.createElement("div", { style: { fontSize: 10, color: 'var(--text-faint)', marginTop: 4, lineHeight: 1.6 } },
+                                        '保底同练：' + d.modules.filter((m) => m !== d.module).join(' / ') + '（刷题页每卷 10 题 · 50 题里已含）')
+                                    : null)
                             : React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', marginTop: 6 }, onClick: () => goCycle(d) }, d.goLabel)) : null)))),
             React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
                 React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#0ea5e9)', color: '#fff', border: 0 }, onClick: openRebuild }, '🔁 重建每周计划'),
@@ -9850,13 +9854,14 @@ function NativePlanView({ api, onGo }) {
                     React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setRbOpen(false) }, '取消')),
                 rbErr ? React.createElement("div", { style: { fontSize: 11, color: '#dc2626', marginTop: 6 } }, rbErr) : null,
                 rbMsg ? React.createElement("div", { style: { fontSize: 11, color: '#047857', marginTop: 6, wordBreak: 'break-all' } }, rbMsg) : null)) : null)) : null,
-        profile ? (React.createElement(Card, { title: '🎯 画像侧重（弱点 × 积压，1/(rate+0.15) 同源模型）' },
+        profile ? (React.createElement(Card, { title: '🎯 保底练哪几块（弱点 × 积压排序，1/(rate+0.15) 同源模型）' },
             React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 8 } }, kgSortFixed(profile.focus || profile.modules || []).slice(0, 6).map((f, i) => (React.createElement("div", { key: String(f.module) + i, style: { background: 'var(--surface-card,#fff)', border: '1px solid rgba(148,163,184,.15)', borderRadius: 10, padding: '8px 10px' } },
                 React.createElement("div", { style: { fontWeight: 700, fontSize: 12 } }, f.module),
                 React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 } },
                     profileRateText(f),
-                    typeof f.backlog === 'number' && f.backlog > 0 ? ' · 积压 ' + f.backlog : ''))))))) : null,
-        stats ? (React.createElement(Card, { title: '🎯 目标差距 · 行测估分（目标 75）' },
+                    typeof f.backlog === 'number' && f.backlog > 0 ? ' · 积压 ' + f.backlog : ''),
+                onGo ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', marginTop: 6 }, onClick: () => goPractice(f.module) }, '去练 ›') : null)))))) : null,
+        stats ? (React.createElement(Card, { title: '🎯 目标差距 · 行测估分（目标 75）· 差哪块补哪块' },
             (() => {
                 const est = kgEstimateScore(stats.mastery);
                 const hasData = est.rows.some((r) => r.answered > 0);
@@ -9885,7 +9890,9 @@ function NativePlanView({ api, onGo }) {
                             onGo ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goPractice(r.module) }, '去练 ›') : null);
                     }),
                     React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-faint)', marginTop: 6 } },
-                        '估分随每次判分自动更新；目标线口径：资料≥90% 判断≥85% 言语≥78% 常识≥55% 数量做8对6。'));
+                        '估分随每次判分自动更新；目标线口径：资料≥90% 判断≥85% 言语≥78% 常识≥55% 数量做8对6。',
+                        React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-faint)', marginTop: 2 } },
+                            '分工：上一张卡管「今天保底练哪几块」（全部模块都练，弱点加权），这张卡管「哪块在拖分」（按 135 题分值）。差 5 个点以上的模块，当天主攻就换成它。')));
             })())) : null,
         sel ? (React.createElement("div", { ref: panelRef, style: { marginBottom: 12 } },
             React.createElement(Card, { title: 'D' + sel.day + ' · ' + sel.title + (Number(sel.day) === curDay ? '（今天）' : '') },

@@ -3167,10 +3167,10 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
     // 声明置于换卷 effect 之前——换卷 effect 需读 armed 决定重置到 browse 还是直入 answer。
     const [ppDeepLinkApplied, setPpDeepLinkApplied] = React.useState(false);
     const [ppDeepLinkArmed, setPpDeepLinkArmed] = React.useState(false);
-    // kg-UI-16：「开整卷」一键开考状态（自动挑卷提示 / 一次性触发标记 / 自动开考目标卷 id）
+    // kg-UI-16：「开整卷」自动挑卷状态（挑卷提示 / 一次性挑卷标记）
+    // kg-UI-17：挑好之后不再自动计时 —— 先停在卷面/确认页，用户点「确认开考」才发卷计时。
     const [ppAutoPick, setPpAutoPick] = React.useState(false);
     const [ppAutoHint, setPpAutoHint] = React.useState('');
-    const ppAutoOpenRef = React.useRef('');
     // 换卷重置双模式全部状态（browseSel/browseReveal/答题态/学习态）
     // 深链命中时 armed=true → 本次换卷重置后直接进入 answer（不覆盖深链意图）；
     // 之后立即解 armed，用户后续手动换卷仍回到 browse（换卷重置语义不变）。
@@ -3243,21 +3243,12 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
         }
         setPpAutoHint((pick.year || '') + ' ' + (pick.province || pick.exam || '') + ' ' + pick.subject + '·' + (pick.paperType || '') + ' · ' + (pick.questionCount || 0) + ' 题');
         setPpDeepLinkArmed(true);
-        ppAutoOpenRef.current = String(pick.id);
         setOpenId(pick.id);
     }, [ppDeepLinkApplied, initialMode, list, ppAutoPick]);
-    // kg-UI-16：自动挑中的卷 → 直接开始限时作答（不再要用户点「▶ 开始作答」）。
-    // 手动从列表点卷时 ppAutoOpenRef 为空 → 仍停在模式选择页，避免误触直接开始计时。
-    React.useEffect(() => {
-        if (!openId || !detail || detail.error)
-            return;
-        if (paperMode !== 'answer' || answerExam || answerBusy)
-            return;
-        if (ppAutoOpenRef.current !== String(openId))
-            return;
-        ppAutoOpenRef.current = '';
-        startAnswerMode();
-    }, [openId, detail, paperMode, answerExam, answerBusy]);
+    // kg-UI-17（用户 2026-12-12 确认）：自动挑好的卷先停在卷面/确认页，点「确认开考」才发卷计时。
+    // 旧行为是挑完立刻 startAnswerMode()，倒计时在用户还没看清卷面时就开始跑。
+    // 手动从列表点卷也走同一确认页，行为一致。
+    const ppAutoConfirm = !!(ppAutoHint && openId && detail && !detail.error && paperMode === 'answer' && !answerExam && !answerReport);
     React.useEffect(() => {
         if (!openId)
             return;
@@ -3281,7 +3272,7 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
         return (React.createElement("div", null,
             React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
                 React.createElement("button", { style: KV_BTN, onClick: () => { setOpenId(null); setDetail(null); } }, '← 返回列表'),
-                ppAutoHint ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.16)', color: '#b45309' } }, '⚡ 一键开考的卷') : null,
+                ppAutoHint ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.16)', color: '#b45309' } }, '⚡ 自动挑好的卷') : null,
                 ppAutoHint ? React.createElement("button", { style: KV_BTN, onClick: () => { setPpAutoHint(''); setPpDeepLinkApplied(true); setOpenId(null); setDetail(null); } }, '↺ 换一套整卷') : null,
                 detail.exam ? React.createElement("span", { style: KV_TAG }, detail.exam + ' ' + detail.year) : null,
                 detail.subject ? React.createElement("span", { style: KV_TAG }, detail.subject) : null,
@@ -3311,7 +3302,7 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
                 React.createElement("button", { style: { ...KV_BTN, ...(paperMode === 'browse' ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, fontWeight: 700 } : {}) }, onClick: () => setPaperMode('browse'), "data-kg-paper-mode": "browse" }, '📖 全卷模式'),
                 React.createElement("button", { style: { ...KV_BTN, ...(paperMode === 'answer' ? { background: 'linear-gradient(135deg,#ef4444,#dc2626)', color: '#fff', border: 0, fontWeight: 700 } : {}) }, onClick: () => setPaperMode('answer'), "data-kg-paper-mode": "answer" }, '📝 答题模式'),
                 React.createElement("button", { style: { ...KV_BTN, ...(paperMode === 'learn' ? { background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff', border: 0, fontWeight: 700 } : {}) }, onClick: () => setPaperMode('learn'), "data-kg-paper-mode": "learn" }, '🎓 学习模式'),
-                paperMode === 'answer' && !answerExam ? (React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff', border: 0, fontWeight: 700 }, disabled: answerBusy, onClick: startAnswerMode, "data-kg-answer-start": "1" }, answerBusy ? '加载试卷…' : '▶ 开始作答（限时 ' + ((detail.subject === '申论' ? 150 : 120)) + ' 分钟）')) : null,
+                paperMode === 'answer' && !answerExam && !ppAutoConfirm ? (React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff', border: 0, fontWeight: 700 }, disabled: answerBusy, onClick: startAnswerMode, "data-kg-answer-start": "1" }, answerBusy ? '加载试卷…' : '▶ 开始作答（限时 ' + ((detail.subject === '申论' ? 150 : 120)) + ' 分钟）')) : null,
                 React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, paperMode === 'browse' ? '全卷模式：逐题浏览卷面答案与解析（自答对照）'
                     : paperMode === 'learn' ? '学习模式：单题作答 → 立即判分出答案与解析 → 下一题（节奏自控）'
                         : '答题模式：限时作答 → 服务端判分 → 错题解析（answer 剥离防作弊）')),
@@ -3365,13 +3356,24 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
                         React.createElement("button", { style: KV_BTN, disabled: learnIdx >= (detail.questions || []).length - 1, onClick: () => { setLearnIdx((i) => i + 1); setLearnSel(null); setLearnReveal(false); }, "data-kg-learn-skip": "1" }, learnIdx >= (detail.questions || []).length - 1 ? '已是最后一题' : '跳过此题 →'))) : null));
             })()) : paperMode === 'answer' ? (
             // ── 📝 答题模式（复用 exam 域；未开始给引导，交卷后给报告+解析）──
-            !answerExam && !answerReport ? (React.createElement(Card, { title: "\uD83D\uDCDD \u7B54\u9898\u6A21\u5F0F\uFF08\u672A\u5F00\u59CB\uFF09" },
-                React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.8 } },
-                    '点击上方「▶ 开始作答」进入限时答题：' + ((detail.questions || []).length) + ' 题 · 行测 ' + 120 + ' 分钟 / 申论 ' + 150 + ' 分钟',
-                    React.createElement("br", null),
-                    '作答中答案不下发（防作弊）；交卷后服务端判分，错题逐题显示卷面答案与解析。',
-                    React.createElement("br", null),
-                    '中途切回「📖 全卷模式」不会清空作答记录；换卷才会重置。'))) : answerReport ? (
+            !answerExam && !answerReport ? (React.createElement(Card, { title: ppAutoConfirm ? "\uD83C\uDFAF \u5377\u9762\u5DF2\u5C31\u7EEA \u00B7 \u786E\u8BA4\u540E\u5F00\u59CB\u8BA1\u65F6" : "\uD83D\uDCDD \u7B54\u9898\u6A21\u5F0F\uFF08\u672A\u5F00\u59CB\uFF09" },
+                ppAutoConfirm ? (React.createElement("div", null,
+                    React.createElement("div", { style: { fontSize: 12.5, color: 'var(--text-main)', lineHeight: 1.9 } },
+                        '已按「行测 · 最近年份 · 题量最大」为你挑好：',
+                        React.createElement("b", null, ppAutoHint),
+                        React.createElement("br", null),
+                        '确认前不计时、不发卷；点下面的按钮才开始 ' + ((detail.subject === '申论' ? 150 : 120)) + ' 分钟倒计时。',
+                        React.createElement("br", null),
+                        '想换一套：点上方「↺ 换一套整卷」回卷库手挑（手挑同样先确认再计时）。'),
+                    React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, alignItems: 'center', flexWrap: 'wrap' } },
+                        React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff', border: 0, fontWeight: 700, padding: '9px 20px', fontSize: 13 }, disabled: answerBusy, onClick: startAnswerMode, "data-kg-exam-confirm": "1" }, answerBusy ? '发卷中…' : '▶ 确认开考 · 开始计时（' + ((detail.subject === '申论' ? 150 : 120)) + ' 分钟）'),
+                        React.createElement("span", { style: { fontSize: 11, color: 'var(--text-faint)' } }, '作答中答案不下发（防作弊）；交卷后服务端逐题判分并给解析。'))))
+                    : (React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.8 } },
+                        '点击上方「▶ 开始作答」进入限时答题：' + ((detail.questions || []).length) + ' 题 · 行测 ' + 120 + ' 分钟 / 申论 ' + 150 + ' 分钟',
+                        React.createElement("br", null),
+                        '作答中答案不下发（防作弊）；交卷后服务端判分，错题逐题显示卷面答案与解析。',
+                        React.createElement("br", null),
+                        '中途切回「📖 全卷模式」不会清空作答记录；换卷才会重置。')))) : answerReport ? (
             // 交卷报告（复用 exam 域判分结果；解析逐题揭示走 detail.questions.analysis）
             React.createElement("div", null,
                 React.createElement(Card, { title: '📊 答题报告 · ' + (answerReport.subject || detail.subject) + ' ' + (answerReport.year || detail.year) },
@@ -3415,7 +3417,7 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
             // kg-UI-16：一键开考提示（说清自动挑了哪套、怎么换卷）
             ppAutoHint ? React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10, padding: '7px 10px', borderRadius: 9, background: 'rgba(99,102,241,.08)', border: '1px solid rgba(99,102,241,.22)' } },
                 React.createElement("span", { style: { fontSize: 11.5, color: '#4f46e5', fontWeight: 700 } }, '⚡ 一键开考：' + ppAutoHint),
-                React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, '已按「行测 · 最近年份 · 题量最大」自动挑卷，点开即进限时作答；要换卷点下面任意一套。')) : null,
+                React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, '已按「行测 · 最近年份 · 题量最大」自动挑好一套；点开先看卷面，确认开考才计时。要换卷点下面任意一套。')) : null,
             mode === 'topic' ? React.createElement("div", { style: { marginBottom: 12 } },
                 React.createElement("div", { style: { display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 10 } }, cats.slice(0, 18).map((c) => React.createElement("button", { key: c.k, style: { ...KV_BTN, fontSize: 11, ...(cat === c.k ? { background: 'rgba(99,102,241,.15)', color: '#6366f1', borderColor: '#6366f1' } : {}) }, onClick: () => setCat(cat === c.k ? '' : c.k) }, c.k + ' ' + c.c))),
                 !cats.length ? React.createElement(KgLoad, { label: "\u52A0\u8F7D\u8003\u70B9\u2026" }) : null,

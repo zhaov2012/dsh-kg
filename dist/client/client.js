@@ -3167,6 +3167,10 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
     // 声明置于换卷 effect 之前——换卷 effect 需读 armed 决定重置到 browse 还是直入 answer。
     const [ppDeepLinkApplied, setPpDeepLinkApplied] = React.useState(false);
     const [ppDeepLinkArmed, setPpDeepLinkArmed] = React.useState(false);
+    // kg-UI-16：「开整卷」一键开考状态（自动挑卷提示 / 一次性触发标记 / 自动开考目标卷 id）
+    const [ppAutoPick, setPpAutoPick] = React.useState(false);
+    const [ppAutoHint, setPpAutoHint] = React.useState('');
+    const ppAutoOpenRef = React.useRef('');
     // 换卷重置双模式全部状态（browseSel/browseReveal/答题态/学习态）
     // 深链命中时 armed=true → 本次换卷重置后直接进入 answer（不覆盖深链意图）；
     // 之后立即解 armed，用户后续手动换卷仍回到 browse（换卷重置语义不变）。
@@ -3217,6 +3221,43 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
         setOpenId(initialPaperId);
         setPpDeepLinkApplied(true);
     }, [ppDeepLinkApplied, initialMode, initialPaperId, list]);
+    // kg-UI-16：「开整卷」一键开考（计划页「📝 整卷日 · 开整卷 ›」/周格「开整卷 ›」只带 initialMode:'answer'）。
+    // 旧行为落到卷列表要求用户自己挑卷（用户 2026-12-12 反馈「开整卷还要我自己选?」）。
+    // 现行为：从卷列表按「行测 · 最近年份 · 题量最大」自动挑一套并直接进入限时作答；
+    // 申论（150 分钟）不自动开考，保留手挑；题库无行测卷时给出提示并落回列表。
+    const pickRecommendedPaper = (listData) => {
+        const arr = listData && Array.isArray(listData.papers) ? listData.papers : [];
+        const xc = arr.filter((p) => p && p.subject === '行测');
+        if (!xc.length)
+            return null;
+        return xc.slice().sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0) || (Number(b.questionCount) || 0) - (Number(a.questionCount) || 0))[0];
+    };
+    React.useEffect(() => {
+        if (ppDeepLinkApplied || initialMode !== 'answer' || !list || ppAutoPick)
+            return;
+        setPpAutoPick(true);
+        const pick = pickRecommendedPaper(list);
+        if (!pick || !pick.id) {
+            setPpAutoHint('');
+            return;
+        }
+        setPpAutoHint((pick.year || '') + ' ' + (pick.province || pick.exam || '') + ' ' + pick.subject + '·' + (pick.paperType || '') + ' · ' + (pick.questionCount || 0) + ' 题');
+        setPpDeepLinkArmed(true);
+        ppAutoOpenRef.current = String(pick.id);
+        setOpenId(pick.id);
+    }, [ppDeepLinkApplied, initialMode, list, ppAutoPick]);
+    // kg-UI-16：自动挑中的卷 → 直接开始限时作答（不再要用户点「▶ 开始作答」）。
+    // 手动从列表点卷时 ppAutoOpenRef 为空 → 仍停在模式选择页，避免误触直接开始计时。
+    React.useEffect(() => {
+        if (!openId || !detail || detail.error)
+            return;
+        if (paperMode !== 'answer' || answerExam || answerBusy)
+            return;
+        if (ppAutoOpenRef.current !== String(openId))
+            return;
+        ppAutoOpenRef.current = '';
+        startAnswerMode();
+    }, [openId, detail, paperMode, answerExam, answerBusy]);
     React.useEffect(() => {
         if (!openId)
             return;
@@ -3240,6 +3281,8 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
         return (React.createElement("div", null,
             React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
                 React.createElement("button", { style: KV_BTN, onClick: () => { setOpenId(null); setDetail(null); } }, '← 返回列表'),
+                ppAutoHint ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.16)', color: '#b45309' } }, '⚡ 一键开考的卷') : null,
+                ppAutoHint ? React.createElement("button", { style: KV_BTN, onClick: () => { setPpAutoHint(''); setPpDeepLinkApplied(true); setOpenId(null); setDetail(null); } }, '↺ 换一套整卷') : null,
                 detail.exam ? React.createElement("span", { style: KV_TAG }, detail.exam + ' ' + detail.year) : null,
                 detail.subject ? React.createElement("span", { style: KV_TAG }, detail.subject) : null,
                 detail.paperType ? React.createElement("span", { style: KV_TAG }, detail.paperType) : null,
@@ -3369,6 +3412,10 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
                 React.createElement("button", { style: { ...KV_BTN, ...(mode === 'year' ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => setMode('year') }, '按科目/年份'),
                 React.createElement("button", { style: { ...KV_BTN, ...(mode === 'topic' ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => setMode('topic') }, '按考点'),
                 cat ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.12)', color: '#10b981' } }, '考点：' + cat) : null),
+            // kg-UI-16：一键开考提示（说清自动挑了哪套、怎么换卷）
+            ppAutoHint ? React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10, padding: '7px 10px', borderRadius: 9, background: 'rgba(99,102,241,.08)', border: '1px solid rgba(99,102,241,.22)' } },
+                React.createElement("span", { style: { fontSize: 11.5, color: '#4f46e5', fontWeight: 700 } }, '⚡ 一键开考：' + ppAutoHint),
+                React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, '已按「行测 · 最近年份 · 题量最大」自动挑卷，点开即进限时作答；要换卷点下面任意一套。')) : null,
             mode === 'topic' ? React.createElement("div", { style: { marginBottom: 12 } },
                 React.createElement("div", { style: { display: 'flex', gap: 5, flexWrap: 'wrap', marginBottom: 10 } }, cats.slice(0, 18).map((c) => React.createElement("button", { key: c.k, style: { ...KV_BTN, fontSize: 11, ...(cat === c.k ? { background: 'rgba(99,102,241,.15)', color: '#6366f1', borderColor: '#6366f1' } : {}) }, onClick: () => setCat(cat === c.k ? '' : c.k) }, c.k + ' ' + c.c))),
                 !cats.length ? React.createElement(KgLoad, { label: "\u52A0\u8F7D\u8003\u70B9\u2026" }) : null,
@@ -3397,7 +3444,7 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
             React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' } }, ['2026', '2025', '2024', '2023', '2022', '2021', '2020'].map(y => React.createElement("button", { key: y, style: { ...KV_BTN, ...(filters.year === y ? { background: 'rgba(99,102,241,.15)', color: '#6366f1', borderColor: '#6366f1' } : {}) }, onClick: () => setFilters({ ...filters, year: filters.year === y ? '' : y }) }, y))),
             !list ? React.createElement(KgLoad, { label: "\u52A0\u8F7D\u4E2D\u2026" }) : null,
             list ? React.createElement("div", { style: { maxHeight: '52vh', overflowY: 'auto' } }, list.papers.map((p) => React.createElement("div", { key: p.id, style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 9, marginBottom: 4, cursor: 'pointer', background: 'rgba(148,163,184,.06)', fontSize: 12.5 }, onClick: () => { if (initialMode === 'answer')
-                    setPpDeepLinkArmed(true); setOpenId(p.id); setDetail(null); } },
+                    setPpAutoHint(''); setPpDeepLinkArmed(true); setOpenId(p.id); setDetail(null); } },
                 React.createElement("span", { style: { width: 46, fontWeight: 700, color: '#6366f1' } }, p.year || '—'),
                 React.createElement("span", { style: { width: 58, color: 'var(--text-muted)' } }, p.province || p.exam),
                 React.createElement("span", { style: { flex: 1 } }, p.subject + ' · ' + p.paperType),

@@ -34,7 +34,7 @@ export async function kgSubmitBlank(api, q) {
         return null;
     }
 }
-import { React, entries, Stat, Bar, Card, RichText, KV_TAG, KV_BTN, SourceBadge, KgLoad, KgErr, KgChips, KgEmpty, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgToggleLetters } from '../ui-kit.js';
+import { React, entries, Stat, Bar, Card, RichText, KV_TAG, KV_BTN, SourceBadge, KgLoad, KgErr, KgChips, KgEmpty, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters } from '../ui-kit.js';
 // cycle-25：题目七段渲染接入统一组件域 question-kit（组装器 + QwZoomHost 图片放大宿主）
 import { QwZoomHost, QwPaperMode } from '../question/question-kit.js';
 /* ════════════ cycle-15 专项刷题记忆（/api/memory · 按工作区命名空间隔离）════════════
@@ -449,7 +449,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     const isTuxingType = /图形推理/.test(String(q.type || '')) && lettersOnly;
     const legacyNoImg = !stemHasImg && /上图|如图|统计图|所示/.test(String(q.stem || ''));
     // kg-UI-10：多选题判定（题型标记 multi / 正确答案多字母）→ 多选可作答
-    const qIsMulti = kgIsMultiType(q.type) || String(q.correctAnswer || '').trim().length > 1;
+    const qIsMulti = kgIsMultiQuestion(q);
     const kgSubmitHint = qIsMulti ? '本题为多选题——可选择多个选项（需选出全部正确项）' : '请选择一个选项后提交';
     // kg-UI-09：题目区不再被 780px 限宽压窄（用户报「显示面积太窄」）
     return (React.createElement("div", { style: { maxWidth: 1180 } },

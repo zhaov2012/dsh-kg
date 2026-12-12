@@ -79,6 +79,19 @@ export function kgIsMultiType(type) {
     const t = String(type == null ? '' : type).trim().toLowerCase();
     return t === 'multi' || t === 'multiple' || t === '多选' || t === '多选题';
 }
+/**
+ * kg-UI-12：整题是否多选 —— 题型 multi / 答案多于 1 个字母 二者取或。
+ * 修复前该判定在每个调用点各写一份（且 read 路径漏了字母数判断），
+ * 多选提交/切换/判分的口径容易分叉；收敛成单一函数，客户端所有入口共用。
+ */
+export function kgIsMultiQuestion(q) {
+    if (!q)
+        return false;
+    if (kgIsMultiType(q.type))
+        return true;
+    const right = (q.correctAnswer != null && String(q.correctAnswer) !== '') ? q.correctAnswer : q.answer;
+    return String(right == null ? '' : right).replace(/[^A-Za-z]/g, '').length > 1;
+}
 /** kg-UI-04：多选字母集合切换（返回排序后的字母串，如 'ACD'；单选场景同样可用） */
 export function kgToggleLetters(cur, L) {
     const s = new Set(String(cur == null ? '' : cur).toUpperCase().split(''));

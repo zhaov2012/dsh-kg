@@ -4,7 +4,7 @@
  */
 // cycle-52：申论草稿 localStorage 收敛到 kgStorage 门面
 // cycle-52 续：手写加载/错误/空态收拢到 ui-kit 三态基建（KgLoad/KgErr/KgEmpty，C44 纪律）
-import { React, entries, Stat, Bar, Card, RichText, KV_TAG, KV_BTN, KgLoad, KgErr, KgEmpty, KgChips, kgStorage, kgOptionsOf, kgIsMultiType, kgToggleLetters } from '../ui-kit.js';
+import { React, entries, Stat, Bar, Card, RichText, KV_TAG, KV_BTN, KgLoad, KgErr, KgEmpty, KgChips, kgStorage, kgOptionsOf, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters } from '../ui-kit.js';
 // cycle-13 专题枢纽：行测刷题 / 图形推理 / 深度题库 三个既有视图嵌入本页分区（R9：h() 挂载）
 import { NativePracticeView, NativeTuxingView } from './study-view.js';
 // cycle-18：专题枢纽「📖 方法论」分区直接挂花生十三体系（语料由「📦 题库管理」安装到数据根）。
@@ -136,7 +136,7 @@ export function NativeExamView({ api }) {
                     React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, paused ? '已暂停·计时冻结' : '时间到自动交卷·未答题判 0 分'),
                     React.createElement("span", { style: KV_TAG }, exam.subject + ' ' + exam.year),
                     React.createElement("button", { style: { ...KV_BTN, marginLeft: 'auto', background: 'linear-gradient(135deg,#ef4444,#dc2626)', color: '#fff', border: 0, padding: '6px 16px' }, disabled: busy, onClick: doSubmit }, busy ? '交卷中…' : '交卷')),
-                React.createElement(QwPaperMode, { mode: "exam", questions: exam.questions, current: idx, onJump: (i) => setIdx(i), paperMeta: { exam: exam.subject, year: exam.year, subject: exam.subject }, answers: answers, flags: flags, onSelect: (L) => setAnswers((a) => ({ ...a, [q.no]: (kgIsMultiType(q.type) || String(q.correctAnswer || '').trim().length > 1) ? kgToggleLetters(a[q.no], L) : L })), onToggleFlag: (no) => setFlags((f) => { const n = new Set(f); n.has(no) ? n.delete(no) : n.add(no); return n; }) })) }));
+                React.createElement(QwPaperMode, { mode: "exam", questions: exam.questions, current: idx, onJump: (i) => setIdx(i), paperMeta: { exam: exam.subject, year: exam.year, subject: exam.subject }, answers: answers, flags: flags, onSelect: (L) => setAnswers((a) => ({ ...a, [q.no]: kgIsMultiQuestion(q) ? kgToggleLetters(a[q.no], L) : L })), onToggleFlag: (no) => setFlags((f) => { const n = new Set(f); n.has(no) ? n.delete(no) : n.add(no); return n; }) })) }));
     }
     // ── 分支 3：选题 ──
     const listRows = papers
@@ -192,7 +192,8 @@ export function NativePapersView({ api, initialSubject = '', initialMode, initia
     const curQ = detail && Array.isArray(detail.questions) ? detail.questions[browseIdx] : null;
     const browseRevealed = !!(curQ && browseReveal[curQ.no]);
     const browseSelected = curQ ? (browseSel[curQ.no] || null) : null;
-    const browseCorrect = curQ && typeof curQ.correctAnswer === 'string' ? curQ.correctAnswer.toUpperCase() : (curQ && typeof curQ.answer === 'string' && /^[A-D]$/.test(curQ.answer.toUpperCase()) ? curQ.answer.toUpperCase() : null);
+    // kg-UI-14：卷面答案兼容多选题（多字母，如 'ACD'）——原来 answer 分支只认单字母 /^[A-D]$/，多选答案会被丢弃。
+    const browseCorrect = curQ && typeof curQ.correctAnswer === 'string' && curQ.correctAnswer.trim() ? curQ.correctAnswer.toUpperCase().trim() : (curQ && typeof curQ.answer === 'string' && /^[A-D]{1,6}$/.test(curQ.answer.toUpperCase().trim()) ? curQ.answer.toUpperCase().trim() : null);
     // cycle-32（用户诉求：真题要有两种模式——答题模式和当前这种全卷模式）：
     // paperMode ∈ 'browse'（📖 全卷模式，cycle-30 自答对照）| 'answer'（📝 答题模式，复用
     // exam 域三端点：start 剥答案防作弊 / 限时倒计时 / submit 服务端判分）
@@ -407,7 +408,7 @@ export function NativePapersView({ api, initialSubject = '', initialMode, initia
                         React.createElement(KgEmpty, { text: "\u672C\u9898\u5377\u65E0\u9898\u76EE" }));
                 const lCorrect = typeof lq.correctAnswer === 'string' ? lq.correctAnswer.toUpperCase() : (typeof lq.answer === 'string' && /^[A-D]{1,4}$/.test(lq.answer.toUpperCase()) ? lq.answer.toUpperCase() : null);
                 // kg-UI-11：多选判定（题型 multi / 答案多字母）→ 学习模式支持多选
-                const lMulti = kgIsMultiType(lq.type) || String(lq.correctAnswer || lq.answer || '').trim().length > 1;
+                const lMulti = kgIsMultiQuestion(lq);
                 const lIsCorrect = learnSel != null && lCorrect != null && (lMulti ? String(learnSel).split('').sort().join('') === String(lCorrect).split('').sort().join('') : learnSel === lCorrect);
                 const hasOpts = Object.keys(kgOptionsOf(lq.options)).length > 0;
                 return (React.createElement("div", null,
@@ -475,14 +476,14 @@ export function NativePapersView({ api, initialSubject = '', initialMode, initia
                     React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, answerPaused ? '已暂停·计时冻结' : '时间到自动交卷·未答题判 0 分'),
                     React.createElement("span", { style: KV_TAG }, (answerExam.subject || detail.subject) + ' ' + (answerExam.year || detail.year)),
                     React.createElement("button", { style: { ...KV_BTN, marginLeft: 'auto', background: 'linear-gradient(135deg,#ef4444,#dc2626)', color: '#fff', border: 0, padding: '6px 16px', fontWeight: 700 }, disabled: answerBusy, onClick: submitAnswerMode, "data-kg-answer-submit": "1" }, answerBusy ? '交卷中…' : '交卷')),
-                answerQ ? (React.createElement(QwZoomHost, { children: React.createElement(QwPaperMode, { mode: "exam", questions: answerExam.questions, current: answerIdx, onJump: (i) => setAnswerIdx(i), paperMeta: { exam: detail.subject, year: answerExam.year || detail.year, subject: detail.subject }, answers: answerSel, flags: answerFlags, onSelect: (L) => setAnswerSel((a) => ({ ...a, [answerQ.no]: L })), onToggleFlag: (no) => setAnswerFlags((f) => { const n = new Set(f); n.has(no) ? n.delete(no) : n.add(no); return n; }) }) })) : React.createElement(KgEmpty, { text: "\u9898\u76EE\u52A0\u8F7D\u5F02\u5E38" }))) : null) : (
+                answerQ ? (React.createElement(QwZoomHost, { children: React.createElement(QwPaperMode, { mode: "exam", questions: answerExam.questions, current: answerIdx, onJump: (i) => setAnswerIdx(i), paperMeta: { exam: detail.subject, year: answerExam.year || detail.year, subject: detail.subject }, answers: answerSel, flags: answerFlags, onSelect: (L) => setAnswerSel((a) => ({ ...a, [answerQ.no]: kgIsMultiQuestion(answerQ) ? kgToggleLetters(a[answerQ.no], L) : L })), onToggleFlag: (no) => setAnswerFlags((f) => { const n = new Set(f); n.has(no) ? n.delete(no) : n.add(no); return n; }) }) })) : React.createElement(KgEmpty, { text: "\u9898\u76EE\u52A0\u8F7D\u5F02\u5E38" }))) : null) : (
             // ── 📖 全卷模式（cycle-30 自答对照，原形态不变）──
             React.createElement(React.Fragment, null,
                 React.createElement(Card, { title: "\uD83D\uDCDD \u9898\u76EE\u4E0E\u53C2\u8003\u7B54\u6848\uFF08\u6574\u5377\u6A21\u5F0F\uFF1A\u6750\u6599\u533A \u00B7 \u9898\u76EE\u533A \u00B7 \u5207\u6362\u533A \u00B7 \u7B54\u9898\u5361\u533A\uFF09" },
                     React.createElement(QwZoomHost, { children: React.createElement(QwPaperMode, { mode: "browse", questions: detail.questions || [], current: browseIdx, onJump: (i) => setBrowseIdx(i), paperMeta: { exam: detail.exam, year: detail.year, subject: detail.subject, paperType: detail.paperType }, 
                             // cycle-30：browse 态恢复自答对照交互——点选项记录自选（QwPaperMode 内部
                             // 转发 browse 语义），主动揭示对照卷面答案（绿/红判色 + 答案维度段展开）。
-                            selected: browseSelected, right: browseCorrect, revealed: browseRevealed, browseAnswers: browseSel, onSelect: (letter) => setBrowseSel((m) => ({ ...m, [curQ.no]: letter })) }) }),
+                            selected: browseSelected, right: browseCorrect, revealed: browseRevealed, browseAnswers: browseSel, onSelect: (letter) => setBrowseSel((m) => ({ ...m, [curQ.no]: kgIsMultiQuestion(curQ) ? kgToggleLetters(m[curQ.no], letter) : letter })) }) }),
                     curQ && typeof browseCorrect === 'string' ? (React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' } },
                         !browseRevealed ? (React.createElement("button", { style: { ...KV_BTN, background: 'rgba(99,102,241,.12)', borderColor: 'rgba(99,102,241,.5)', color: '#4f46e5', fontWeight: 700 }, onClick: () => setBrowseReveal((m) => ({ ...m, [curQ.no]: true })), "data-kg-browse-reveal": "1" }, browseSelected ? '对照答案（卷面：' + browseCorrect + '）' : '直接看答案（卷面：' + browseCorrect + '）')) : (React.createElement("button", { style: KV_BTN, onClick: () => setBrowseReveal((m) => ({ ...m, [curQ.no]: false })) }, '↺ 重做此题')),
                         React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' } }, '点选项=记录自选 · 对照后绿=自选正确 / 红=错答 · 答案与解析自动展开'))) : null)))));

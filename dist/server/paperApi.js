@@ -328,7 +328,10 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
             for (const q of paper.questions || []) {
                 const mine = String(answers[q.no] || '').toUpperCase().trim();
                 const right = String(q.correctAnswer || '').toUpperCase().trim();
-                const isCorrect = !!right && mine === right;
+                // kg-UI-15：多选判分改为字母集合比较（顺序无关）——客户端多选题可能按 B→A 顺序点选，
+                // 原来的 mine === right 会把 'BA' 判成错。单选用集合比较结果相同，不影响既有成绩。
+                const letterSet = (s) => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z]/g, '').split('').filter((c, i, a) => a.indexOf(c) === i).sort().join('');
+                const isCorrect = !!right && (mine === right || (letterSet(mine).length > 1 && letterSet(mine) === letterSet(right)));
                 const type = q.type || (paper.subject === '申论' ? '申论' : '未分类');
                 totalScore += q.score || 0;
                 if (mine)

@@ -168,6 +168,20 @@ export function NativePlanView({ api, onGo }) {
         }
         onGo(r.go, {});
     };
+    // kg-UI-13：保底卡从「六个去练按钮」改为纯信息卡 —— 今日题量直接取当天排程（schedSchedule.focus），
+    // 与「📆 每周计划」卡的分工是：这张卡说「全部模块各练几题」（题量口径），那张卡说「52 周哪天整卷/申论」
+    // （时间口径）。跳转入口只保留周计划格子里的「🎯 主攻 … 去练 ›」一处，避免两个按钮落到同一处。
+    const todaySched = schedByDay.get(curDay) || null;
+    const todayFocus = Array.isArray(todaySched && todaySched.focus) ? todaySched.focus : [];
+    const todayQty = new Map();
+    let todayTotal = 0;
+    for (const f of todayFocus) {
+        const n = Number(f && f.suggested);
+        if (!Number.isFinite(n) || n <= 0)
+            continue;
+        todayQty.set(String(f.module), n);
+        todayTotal += n;
+    }
     // 打开重建表单：预填当前规格（阶段/节奏/规则沿用，只改日期与总周数）
     const openRebuild = () => {
         const sp = (cycle && cycle.spec) ? cycle.spec : {};
@@ -263,13 +277,22 @@ export function NativePlanView({ api, onGo }) {
                     React.createElement("button", { className: "kg-navbtn", style: { fontSize: 11, padding: '6px 12px' }, onClick: () => setRbOpen(false) }, '取消')),
                 rbErr ? React.createElement("div", { style: { fontSize: 11, color: '#dc2626', marginTop: 6 } }, rbErr) : null,
                 rbMsg ? React.createElement("div", { style: { fontSize: 11, color: '#047857', marginTop: 6, wordBreak: 'break-all' } }, rbMsg) : null)) : null)) : null,
-        profile ? (React.createElement(Card, { title: '🎯 保底练哪几块（弱点 × 积压排序，1/(rate+0.15) 同源模型）' },
-            React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 8 } }, kgSortFixed(profile.focus || profile.modules || []).slice(0, 6).map((f, i) => (React.createElement("div", { key: String(f.module) + i, style: { background: 'var(--surface-card,#fff)', border: '1px solid rgba(148,163,184,.15)', borderRadius: 10, padding: '8px 10px' } },
-                React.createElement("div", { style: { fontWeight: 700, fontSize: 12 } }, f.module),
-                React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 } },
-                    profileRateText(f),
-                    typeof f.backlog === 'number' && f.backlog > 0 ? ' · 积压 ' + f.backlog : ''),
-                onGo ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', marginTop: 6 }, onClick: () => goPractice(f.module) }, '去练 ›') : null)))))) : null,
+        profile ? (React.createElement(Card, { title: '🎯 保底练哪几块（今日题量分配 · 弱点 × 积压模型）' },
+            React.createElement("div", { style: { fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.7, marginBottom: 8 } },
+                todayTotal > 0
+                    ? ('今天 D' + curDay + ' 共 ' + todayTotal + ' 题，按下面比例分到六块：弱点越重、错题积压越多，分到的题越多；六块每天都要练到。')
+                    : '当天排程数据不可用，下面只列各模块当前正确率与错题积压。'),
+            React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 8 } }, kgSortFixed(profile.focus || profile.modules || []).slice(0, 6).map((f, i) => {
+                const qty = todayQty.get(String(f.module)) || 0;
+                return React.createElement("div", { key: String(f.module) + i, style: { background: 'var(--surface-card,#fff)', border: '1px solid rgba(148,163,184,.15)', borderRadius: 10, padding: '8px 10px' } },
+                    React.createElement("div", { style: { fontWeight: 700, fontSize: 12 } }, f.module),
+                    React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 } },
+                        profileRateText(f),
+                        typeof f.backlog === 'number' && f.backlog > 0 ? ' · 积压 ' + f.backlog : ''),
+                    React.createElement("div", { style: { fontSize: 11.5, fontWeight: 700, marginTop: 4, color: qty > 0 ? '#4338ca' : 'var(--text-faint)' } }, qty > 0 ? ('今日 ' + qty + ' 题') : '今日 0 题'));
+            })),
+            React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-faint)', marginTop: 6 } },
+                '要开练就点下一张卡「📆 每周计划」里当天格子的「🎯 主攻 … 去练 ›」；本卡只说明今天题量怎么分，不放跳转按钮（否则与周计划重复）。'))) : null,
         stats ? (React.createElement(Card, { title: '🎯 目标差距 · 行测估分（目标 75）· 差哪块补哪块' },
             (() => {
                 const est = kgEstimateScore(stats.mastery);

@@ -90,15 +90,21 @@ export function QwStem({ q }) {
     const body = String(q.stem || '');
     if (!body)
         return null;
-    // kg-UI-06：始终给出行测作答要求（用户报「题目没说明要选啥」）：
-    // 题库 requirement 字段基本为空 → 按题型自动补；无题型信息时给通用指引。
-    const isMulti = kgIsMultiType(q.type);
-    const typeLabel = kgTypeLabel(q.type);
-    const autoReq = isMulti ? '多选题——选出全部正确选项（漏选、错选均不得分）' : (typeLabel === '单选题' ? '单选题——选择唯一正确的选项' : '请选择最符合题意的一个选项');
-    const req = String(q.requirement == null ? '' : q.requirement).trim() || autoReq;
+    // kg-UI-19（用户 2026-12-13「题目不都有问了吗，你这个提示的意义是啥」）：
+    // 旧的 kg-UI-06 给每道选择题都补一行「作答要求：单选题——选择唯一正确的选项」，
+    // 与题干自身的问法（「下列说法不准确的是」）和题型标签（☑️ 多选题 · 需选全）完全重复，纯噪声。
+    // 现在的规则：只显示题库里真实存在的 requirement（申论字数/文体等硬约束）；
+    // 仅当题干末尾看不出要作答什么时，才补一句极短提示。
+    const reqRaw = String(q.requirement == null ? '' : q.requirement).trim();
+    const ASK_WORDS = /(的是|为|是|哪|请|选出|选择|判断|不正确|不准确|错误|符合|属于|排序|排列|说法|词语|成语|意思|主题)/;
+    const tail = body.slice(-48);
+    // 题干以「（　）」「____」收尾＝留空待填，本身已说明要作答
+    const hasAsk = ASK_WORDS.test(tail) || /[（(]\s*[）)]|_{2,}/.test(tail);
+    const hint = reqRaw || hasAsk ? '' : (kgIsMultiType(q.type) ? '选择全部正确选项' : '选择最符合题意的一项');
     return (React.createElement("div", { style: { marginBottom: 10 } },
         React.createElement(RichText, { text: body, fontSize: 14 }),
-        React.createElement("div", { style: { fontSize: 11.5, color: '#f59e0b', marginTop: 6 } }, '作答要求：' + req)));
+        reqRaw ? React.createElement("div", { style: { fontSize: 11.5, color: '#f59e0b', marginTop: 6 } }, '作答要求：' + reqRaw) : null,
+        hint ? React.createElement("div", { style: { fontSize: 11.5, color: '#94a3b8', marginTop: 6 } }, '▸ ' + hint) : null));
 }
 export function QwOptions({ q, interactive, selected, right, revealed, disabled, onSelect }) {
     // kg-UI-07：选项归一（兼容对象/数组/JSON 字符串三种出站形态）+ 多选按字母集合判定

@@ -579,13 +579,14 @@ function QwSourceMeta({ q, hideInBrowse }) {
     return React.createElement(SourceBadge, { ...{ source: q.source, sources: q.sources, exam: q.exam, year: q.year, region: q.region, paperFile: q.paperFile } });
 }
 function QwTypeTag({ q }) {
-    if (!q.type && !q.module)
+    if (!q.type && !q.module && !q.moduleSegment)
         return null;
     // kg-UI-05：题型中文化 + 多选提示（用户报「没说明是单选还是多选」）
     const isMulti = kgIsMultiType(q.type);
     const typeLabel = kgTypeLabel(q.type);
     return (React.createElement("span", { style: { display: 'inline-flex', gap: 5, flexWrap: 'wrap', marginBottom: 8 } },
-        q.module ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.1)', color: '#4338ca' } }, '📕 ' + String(q.module)) : null,
+        // kg-UI-20：模块分段优先（整卷 question.module 恒为「行测」，只有一个粗值）
+        (q.moduleSegment || q.module) ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.1)', color: '#4338ca' } }, '📕 ' + String(q.moduleSegment || q.module)) : null,
         q.type ? React.createElement("span", { style: { ...KV_TAG, background: isMulti ? 'rgba(245,158,11,.14)' : 'rgba(14,165,233,.1)', color: isMulti ? '#b45309' : '#0284c7' } }, (isMulti ? '☑️ ' : '🔘 ') + typeLabel) : null,
         isMulti ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.14)', color: '#b45309' } }, '可多选 · 需选全') : null));
 }
@@ -725,25 +726,63 @@ function QwExamNavigator({ questions, answers, flags, current, onJump }) {
     const answeredCount = questions.filter((q, i) => answers[noOf(q, i)] != null).length;
     const total = questions.length;
     const pct = total ? Math.round(answeredCount / total * 100) : 0;
+    /**
+     * kg-UI-20（用户 2026-12-13「答题卡里各个类型的题目请放在一起,并且标明哪些题目属于哪个模块,
+     * 不要一会儿综合一会数量的」）：
+     *
+     * 原答题卡是一张平铺网格，只有题号，没有任何模块信息；题卡上的「📕 行测」和乱标的
+     * category（综合/片段阅读/定义判断）让用户完全看不出这一题属于哪个模块。
+     * 现在按**卷内模块分段**分区：同一模块的题连续聚成一区，区头标模块名 + 题号区间 + 已答进度。
+     * 分段来自源卷 overview 表的题号区间（服务端算好挂在每题的 `moduleSegment` 上）。
+     * 分段缺失（申论卷 / 无 overview 表 / 练习与专题队列）→ 退化为单区平铺，行为与旧版一致。
+     */
+    const segOf = (q) => String((q && q.moduleSegment) || '');
+    const groups = [];
+    for (let i = 0; i < total; i++) {
+        const name = segOf(questions[i]);
+        const last = groups[groups.length - 1];
+        if (!last || last.name !== name)
+            groups.push({ name: name, idx: [i] });
+        else
+            last.idx.push(i);
+    }
+    const cell = (i) => {
+        const q = questions[i] || {};
+        const no = noOf(q, i);
+        const answered = answers[no] != null;
+        const flagged = !!(flags && flags.has(no));
+        const isCur = i === current;
+        // 提示里带上模块名（分段可用时），否则退回题型——鼠标悬停即可确认归属
+        const tag = segOf(q) || (q.type ? String(q.type) : '');
+        return (React.createElement("div", { key: no + '-' + i, title: '第 ' + no + ' 题' + (tag ? ' · ' + tag : '') + (answered ? ' · 已答 ' + answers[no] : ' · 未答') + (flagged ? ' · 已标记' : ''), onClick: () => onJump(i), style: {
+                height: 34, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: 11.5, fontWeight: 700, cursor: 'pointer', userSelect: 'none',
+                background: isCur ? 'linear-gradient(135deg,#6366f1,#8b5cf6)' : answered ? 'rgba(99,102,241,.12)' : 'rgba(148,163,184,.1)',
+                color: isCur ? '#fff' : answered ? '#4338ca' : '#64748b',
+                border: isCur ? '2px solid #4f46e5' : flagged ? '2px solid #f59e0b' : '1px solid rgba(148,163,184,.18)',
+            } }, String(no)));
+    };
+    const grid = (idx) => React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(38px, 1fr))', gap: 6 } }, idx.map(cell));
+    const hasSeg = groups.some((g) => !!g.name);
+    const segHead = (g) => {
+        const first = noOf(questions[g.idx[0]], g.idx[0]);
+        const last = noOf(questions[g.idx[g.idx.length - 1]], g.idx[g.idx.length - 1]);
+        const done = g.idx.filter((i) => answers[noOf(questions[i], i)] != null).length;
+        return (React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' } },
+            React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.1)', color: '#4338ca' } }, '📘 ' + (g.name || '未分模块')),
+            React.createElement("span", { style: { fontSize: 10.5, color: '#94a3b8' } }, '第 ' + first + (last !== first ? '–' + last : '') + ' 题 · ' + g.idx.length + ' 题 · 已答 ' + done + '/' + g.idx.length),
+            React.createElement("span", { style: { flex: 1, minWidth: 20, height: 1, background: 'rgba(148,163,184,.22)' } })));
+    };
     return (React.createElement("div", { style: { padding: 12, border: '1px solid rgba(148,163,184,.2)', borderRadius: 12, background: 'var(--surface-card,#fff)', marginBottom: 12 } },
         React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10, flexWrap: 'wrap' } },
             React.createElement("span", { style: { fontWeight: 700, fontSize: 12.5 } }, '🗂 答题卡'),
             React.createElement("span", { style: { fontSize: 11.5, color: '#64748b' } }, '已答 ' + answeredCount + '/' + total + '（' + pct + '%）'),
             React.createElement("span", { style: { fontSize: 10.5, color: '#94a3b8' } }, '🚩 标记 ' + ((flags && flags.size) || 0)),
+            hasSeg ? React.createElement("span", { style: { fontSize: 10.5, color: '#94a3b8' } }, '📘 ' + groups.length + ' 个模块') : null,
             React.createElement("span", { style: { fontSize: 10.5, color: '#94a3b8', marginLeft: 'auto' } }, '灰=未答 · 蓝=已答 · 黄=标记 · 描边=当前')),
-        React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(38px, 1fr))', gap: 6 } }, questions.map((q, i) => {
-            const no = noOf(q, i);
-            const answered = answers[no] != null;
-            const flagged = !!(flags && flags.has(no));
-            const isCur = i === current;
-            return (React.createElement("div", { key: no + '-' + i, title: '第 ' + no + ' 题' + (q.type ? ' · ' + q.type : '') + (answered ? ' · 已答 ' + answers[no] : ' · 未答') + (flagged ? ' · 已标记' : ''), onClick: () => onJump(i), style: {
-                    height: 34, borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    fontSize: 11.5, fontWeight: 700, cursor: 'pointer', userSelect: 'none',
-                    background: isCur ? 'linear-gradient(135deg,#6366f1,#8b5cf6)' : answered ? 'rgba(99,102,241,.12)' : 'rgba(148,163,184,.1)',
-                    color: isCur ? '#fff' : answered ? '#4338ca' : '#64748b',
-                    border: isCur ? '2px solid #4f46e5' : flagged ? '2px solid #f59e0b' : '1px solid rgba(148,163,184,.18)',
-                } }, String(no)));
-        }))));
+        hasSeg
+            ? groups.map((g, gi) => React.createElement("div", { key: 'seg-' + gi, style: { marginBottom: gi === groups.length - 1 ? 0 : 11 } }, segHead(g), grid(g.idx)))
+            : grid(questions.map((_, i) => i))));
 }
 function QwQuestionCard({ q, mode = 'single', interactive, selected, right, revealed, disabled, onSelect, matCollapsed, matOnToggle, onToggleFlag }) {
     const isBrowse = mode === 'browse';
@@ -821,6 +860,7 @@ function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, ans
                         exam: isExam || isPractice ? (paperMeta && paperMeta.subject) || q.exam : q.exam,
                         year: isExam || isPractice ? (paperMeta && paperMeta.year) || q.year : q.year,
                         module: q.module,
+                        moduleSegment: q.moduleSegment,
                         // cycle-64：sources[] 透传（多源同题的出处链，徽章逐个列出外源题库）
                         source: q.source, sources: q.sources, region: q.region, paperFile: q.paperFile,
                         stem: q.stem, options: q.options,

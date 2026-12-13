@@ -113,8 +113,12 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
      * 独立成一行是为了让「写流水」与「读去重」两处永远同源（R20 跨租户污染防线）。
      */
     const wsOf = (wsRaw) => (typeof store.wsKey === 'function' ? store.wsKey(wsRaw) : '');
-    /** 单卷读取（唯一路径：池） */
-    const loadPaperSafe = (id) => poolLoadPaper(id);
+    /**
+     * 单卷读取（唯一路径：池）。
+     * kg-UI-20：透传 repoRoot —— poolLoadPaper 要按 rel_path 回读源卷 md 的 overview 表
+     * 解析卷内模块分段（题库 module 列对真题卷只有「行测/申论」，不敷答题卡分组之用）。
+     */
+    const loadPaperSafe = (id) => poolLoadPaper(id, repoRoot);
     /** 确保 paper 域就绪（按需摄入 gwy-zhenti）；返回未就绪信息（undefined = 就绪） */
     async function ensurePaper() {
         const ctx = dataCtx || { repoRoot, dataDir: '' };
@@ -341,6 +345,9 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
                 // cycle-27：题型 + 题组材料随题下发——组材料不是答案（资料分析多题共享），
                 // 剥离它会让材料区消失（实测 130 题 0 题带材料）；answer/analysis 仍绝不下发
                 type: q.type || '',
+                // kg-UI-20：模块归属随题下发（答题卡按模块分区、题卡标模块都用它）
+                module: q.module || '',
+                moduleSegment: q.moduleSegment || '',
                 groupMaterial: q.groupMaterial ? rewriteImages(q.groupMaterial, id, mountPath) : '',
                 groupMaterialNo: q.groupMaterialNo || 0,
                 // 答案与解析绝不下发（防作弊）：交卷时服务端自行比对后回传
@@ -351,6 +358,8 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
                 questionCount: qs.length, totalScore,
                 // 行测默认 120 分钟；申论 150 分钟（真实考场时长）
                 durationSec: paper.subject === '申论' ? 9000 : 7200,
+                // kg-UI-20：卷内模块分段（题号区间），客户端据此分区并标模块名
+                segments: paper.segments || [],
                 questions: qs,
                 startedAt: new Date().toISOString(),
             };
@@ -386,7 +395,10 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
                 // 原来的 mine === right 会把 'BA' 判成错。单选用集合比较结果相同，不影响既有成绩。
                 const letterSet = (s) => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z]/g, '').split('').filter((c, i, a) => a.indexOf(c) === i).sort().join('');
                 const isCorrect = !!right && (mine === right || (letterSet(mine).length > 1 && letterSet(mine) === letterSet(right)));
-                const type = q.type || (paper.subject === '申论' ? '申论' : '未分类');
+                // kg-UI-20：模块分段可用时按六大模块统计（用户看不懂「综合/片段阅读/定义判断」），
+                // 未分段（无 overview 表的卷/申论卷）退回原「题型」口径，绝不臆造。
+                const segName = String(q.moduleSegment || '');
+                const type = segName || q.type || (paper.subject === '申论' ? '申论' : '未分类');
                 totalScore += q.score || 0;
                 if (mine)
                     answered++;
@@ -401,13 +413,13 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
                     bt.correct++;
                     bt.score += q.score || 0;
                 }
-                detail.push({ no: q.no, type, mine: mine || null, right: right || null, isCorrect, score: q.score || 0 });
+                detail.push({ no: q.no, type, moduleSegment: segName, mine: mine || null, right: right || null, isCorrect, score: q.score || 0 });
                 // 未作答的题不算「做过」——写流水会让它们逃过后续练习（用户其实没练）
                 if (mine) {
                     try {
                         const ev = {
                             ws: examWs, qid: String(q.qid || ''), canonicalId: String(q.canonicalId || ''),
-                            module: String(q.module || ''), kadian: '', action: 'exam',
+                            module: String(q.moduleSegment || q.module || ''), kadian: '', action: 'exam',
                             userAnswer: mine, correctAnswer: right, isCorrect,
                             box: null, consecutive: null, durationMs: null,
                         };

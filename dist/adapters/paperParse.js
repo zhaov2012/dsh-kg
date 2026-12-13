@@ -286,3 +286,79 @@ export function parsePaperText(content, meta) {
     }
     return { materials, questions };
 }
+
+/**
+ * kg-UI-20：解析 overview 里的「题型模块 | 题量 | 题号」分段表。
+ *
+ * 背景（用户 2026-12-13「答题卡里各个类型的题目请放在一起,并且标明哪些题目属于哪个模块」）：
+ * 题库的 question.module 对真题卷恒为「行测/申论」（无模块粒度），question.category 是
+ * 细分题型且逐题标注错乱（同一套行测卷里「政治理论」的题被标成逻辑判断/数学运算/综合）。
+ * 唯一权威的卷内模块分段 = 源卷 overview 注释块里的这张表。
+ *
+ * 返回 [{ name, count, from, to }]（name 已归一化到六大模块；无法归一化的保留原名）。
+ * 没有表 / 表里没有可用行 → []（调用方如实降级，不臆造模块）。
+ */
+const SEG_ALIAS = {
+    // ── 政治理论 ──
+    '政治理论': '政治理论', '政治': '政治理论',
+    // ── 常识判断 ──
+    '常识判断': '常识判断', '常识应用能力': '常识判断', '常识应用': '常识判断',
+    '常识部分': '常识判断', '常识': '常识判断', '基本常识': '常识判断',
+    '综合知识': '常识判断', '综合基础知识': '常识判断', '公共基础知识': '常识判断',
+    '法律基础知识': '常识判断', '科学素养': '常识判断',
+    // ── 言语理解与表达 ──
+    '言语理解与表达': '言语理解与表达', '言语理解与表达能力': '言语理解与表达',
+    '言语理解': '言语理解与表达', '言语表达与理解': '言语理解与表达',
+    '言语能力与表达': '言语理解与表达', '阅读理解': '言语理解与表达',
+    '片段阅读': '言语理解与表达', '段落阅读': '言语理解与表达',
+    '选词填空': '言语理解与表达', '实词填空': '言语理解与表达', '语句表达': '言语理解与表达',
+    // ── 数量关系 ──
+    '数量关系': '数量关系', '数理能力': '数量关系', '数学运算': '数量关系',
+    '数字推理': '数量关系', '运算推理': '数量关系',
+    // ── 判断推理 ──
+    '判断推理': '判断推理', '判断推理能力': '判断推理', '推理判断': '判断推理',
+    '图形推理': '判断推理', '类比推理': '判断推理', '定义判断': '判断推理',
+    '逻辑判断': '判断推理', '逻辑推理': '判断推理', '演绎推理': '判断推理', '科学推理': '判断推理',
+    // ── 资料分析 ──
+    '资料分析': '资料分析', '资科分析': '资料分析', '资料分斩': '资料分析',
+    '综合分析能力': '资料分析', '数据分析': '资料分析',
+};
+/** 表头/合计行等非模块行 */
+const SEG_SKIP = /^(合计|总计|小计|题量|模块|题型|序号|备注|总计题量)$/;
+/** 模块名归一化（未知名原样返回，不丢信息） */
+export function normalizeSegmentName(name) {
+    const t = String(name == null ? '' : name).trim().replace(/[*\s]/g, '');
+    if (!t)
+        return '';
+    return SEG_ALIAS[t] || t;
+}
+export function parseOverviewModules(content) {
+    const m = String(content || '').match(/<!--\s*gwy:overview:start\s*-->([\s\S]*?)<!--\s*gwy:overview:end\s*-->/);
+    if (!m)
+        return [];
+    const out = [];
+    for (const line of m[1].split(/\r?\n/)) {
+        // | 政治理论 | 20 | 1–20 |   （题号区间用 en dash U+2013 / em dash / 连字符）
+        const r = line.match(/^\|\s*([^|]+?)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*[\u2013\u2014\u2212-]\s*(\d+)\s*\|\s*$/);
+        if (!r)
+            continue;
+        const raw = r[1].trim();
+        if (SEG_SKIP.test(raw.replace(/[*\s]/g, '')))
+            continue;
+        const from = Number(r[3]), to = Number(r[4]), count = Number(r[2]);
+        if (!(from > 0) || !(to >= from))
+            continue;
+        out.push({ name: normalizeSegmentName(raw) || raw, count: count || (to - from + 1), from, to });
+    }
+    return out;
+}
+/** 题号 → 模块名（未命中返回 ''；不臆造） */
+export function segmentOfNo(segments, no) {
+    const n = Number(no);
+    if (!Array.isArray(segments) || !segments.length || !Number.isFinite(n))
+        return '';
+    for (const s of segments)
+        if (n >= s.from && n <= s.to)
+            return s.name;
+    return '';
+}

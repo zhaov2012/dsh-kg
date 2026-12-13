@@ -14,6 +14,9 @@
  *   · 申论答案在 reference（correctAnswer 恒 null），消费方双源兜底（CLAUDE C30）。
  */
 import { poolDb } from '../adapters/poolDb.js';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseOverviewModules, segmentOfNo } from '../adapters/paperParse.js';
 /**
  * cycle-60 R9：方法论参考从 knowledge 表读（替代 getMethodRef 的 md 直读）。
  * 摄入时 skill 文档以 kn_id='skill:<filename>' 入 knowledge（body 上限 64KB，比 20KB 文件读更全）。
@@ -106,8 +109,15 @@ export function poolListPapers(filters = {}) {
     const out = papers.map(p => ({ ...p, verified: !!p.verified, sourceTier: 'pool' }));
     return { papers: out, total: out.length, subjects, provinces, sourceTier: 'pool' };
 }
-/** 单卷详情（与 loadPaper 同 shape：{id,exam,region,year,subject,...,materials,questions}） */
-export function poolLoadPaper(paperId) {
+/**
+ * 单卷详情（与 loadPaper 同 shape：{id,exam,region,year,subject,...,materials,questions,segments}）
+ *
+ * kg-UI-20（用户 2026-12-13）：题库对真题卷只存「行测/申论」两个粗 module，且逐题 category
+ * 标注错乱，答题卡因此说不出「这一题属于哪个模块」。卷内权威分段只存在于源卷 md 的
+ * overview 表，故这里按 rel_path 回读源文件解析分段，给每题补 moduleSegment。
+ * 读不到源文件 → segments=[] 且每题 moduleSegment=''（UI 如实退化为单区，不臆造）。
+ */
+export function poolLoadPaper(paperId, repoRoot) {
     const db = poolDb();
     if (!db)
         return { error: '统一池未就绪' };
@@ -165,12 +175,33 @@ export function poolLoadPaper(paperId) {
             groupMaterialNo: r.material_mid ? Number(String(r.material_mid).split(':').pop()) || 0 : 0,
         };
     });
+    // kg-UI-20：卷内模块分段（题号区间）→ 每题 moduleSegment
+    let segments = [];
+    try {
+        const relPath = String(meta.relPath || '');
+        if (repoRoot && relPath) {
+            const abs = join(repoRoot, 'gwy-zhenti', relPath);
+            segments = parseOverviewModules(readFileSync(abs, 'utf8'));
+        }
+    }
+    catch {
+        segments = [];
+    }
+    if (segments.length) {
+        for (const q of questions)
+            q.moduleSegment = segmentOfNo(segments, q.no);
+    }
+    else {
+        for (const q of questions)
+            q.moduleSegment = '';
+    }
     return {
         id: paperId, exam: String(meta.exam || ''), region: String(meta.region || ''),
         year: meta.year == null ? null : Number(meta.year), subject: String(meta.subject || ''),
         paperType: String(meta.paperType || ''), nature: String(meta.nature || ''), source: String(meta.source || ''),
         verified: !!meta.verified, questionCount: questions.length || Number(meta.questionCount || 0),
         imageCount: Number(meta.imageCount || 0), materials, questions,
+        segments,
         sourceTier: 'pool',
     };
 }

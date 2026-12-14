@@ -3141,9 +3141,55 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
     const [learnReveal, setLearnReveal] = React.useState(false);
     const [learnCorrectCount, setLearnCorrectCount] = React.useState(0);
     const [learnAnsweredCount, setLearnAnsweredCount] = React.useState(0);
+    // v1.0.11：做题进度按卷持久化到 localStorage（kgStorage），返回列表/换视图/重启后仍可接着做。
+    // 计时冻结：离开即卸载、倒计时 effect 被清理；回来还原离开时的剩余秒数，不补算离开期间的时间。
+    const PP_PROGRESS_KEY = 'kg-paper-progress-v1';
+    const ppReadAll = () => {
+        try {
+            const raw = kgStorage.get(PP_PROGRESS_KEY, '');
+            return raw ? JSON.parse(raw) : {};
+        }
+        catch {
+            return {};
+        }
+    };
+    const ppWriteSnap = (id, snap) => {
+        if (!id)
+            return;
+        try {
+            const all = ppReadAll();
+            if (snap)
+                all[id] = snap;
+            else
+                delete all[id];
+            kgStorage.set(PP_PROGRESS_KEY, JSON.stringify(all));
+        }
+        catch { /* 隐私模式/配额满：静默降级，进度只存活于本次会话 */ }
+    };
+    const ppSnapOf = (id) => (id && ppReadAll()[id]) || null;
+    const ppResetProgress = () => {
+        ppWriteSnap(openId, null);
+        setAnswerExam(null);
+        setAnswerReport(null);
+        setAnswerSel({});
+        setAnswerFlags(new Set());
+        setAnswerIdx(0);
+        setAnswerPaused(false);
+        setAnswerLeft(0);
+        answerAutoRef.current = false;
+        setLearnIdx(0);
+        setLearnSel(null);
+        setLearnReveal(false);
+        setLearnCorrectCount(0);
+        setLearnAnsweredCount(0);
+        setBrowseIdx(0);
+        setBrowseSel({});
+        setBrowseReveal({});
+    };
     // 答题模式倒计时（考试中且未交卷、未暂停）；归零 → 自动交卷（未答题判 0）
     React.useEffect(() => {
-        if (paperMode !== 'answer' || !answerExam || answerReport || answerPaused)
+        // v1.0.11：返回列表（openId=null）时停止走表——离开期间冻结计时
+        if (paperMode !== 'answer' || !answerExam || answerReport || answerPaused || !openId)
             return;
         const t = setInterval(() => {
             setAnswerLeft((v) => {
@@ -3160,7 +3206,7 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
         }, 1000);
         return () => clearInterval(t);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [paperMode, answerExam, answerReport, answerPaused]);
+    }, [paperMode, answerExam, answerReport, answerPaused, openId]);
     const startAnswerMode = async () => {
         if (answerBusy || !openId)
             return;
@@ -3225,20 +3271,50 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
     React.useEffect(() => {
         if (!openId)
             return;
-        setPaperMode(ppDeepLinkArmed ? 'answer' : 'browse');
+        // v1.0.11：换卷/重进先还原该卷快照——有进度就接着做（含「限时作答进行中」与剩余秒数），
+        // 没进度才落回 browse（深链 armed 时落 answer）。
+        const snap = ppSnapOf(openId);
+        setPaperMode(ppDeepLinkArmed ? 'answer' : (snap && snap.mode ? snap.mode : 'browse'));
         if (ppDeepLinkArmed)
             setPpDeepLinkArmed(false);
-        setAnswerExam(null);
-        setAnswerReport(null);
-        setAnswerSel({});
-        setAnswerFlags(new Set());
-        setAnswerIdx(0);
-        setLearnIdx(0);
-        setLearnSel(null);
-        setLearnReveal(false);
-        setLearnCorrectCount(0);
-        setLearnAnsweredCount(0);
+        setAnswerExam(snap && snap.answerExam ? snap.answerExam : null);
+        setAnswerReport(snap && snap.answerReport ? snap.answerReport : null);
+        setAnswerSel(snap && snap.answerSel ? snap.answerSel : {});
+        setAnswerFlags(new Set(snap && Array.isArray(snap.answerFlagNos) ? snap.answerFlagNos : []));
+        setAnswerIdx(snap ? Number(snap.answerIdx) || 0 : 0);
+        // 计时冻结：左值取快照剩余秒数；无快照留 0（未开考，确认开考时由 startAnswerMode 赋满时长）
+        setAnswerLeft(snap && Number(snap.answerLeft) > 0 ? Number(snap.answerLeft) : 0);
+        setAnswerPaused(!!(snap && snap.answerPaused));
+        setLearnIdx(snap ? Number(snap.learnIdx) || 0 : 0);
+        setLearnSel(snap && snap.learnSel != null ? snap.learnSel : null);
+        setLearnReveal(!!(snap && snap.learnReveal));
+        setLearnCorrectCount(snap ? Number(snap.learnCorrectCount) || 0 : 0);
+        setLearnAnsweredCount(snap ? Number(snap.learnAnsweredCount) || 0 : 0);
+        setBrowseIdx(snap ? Number(snap.browseIdx) || 0 : 0);
+        setBrowseSel(snap && snap.browseSel ? snap.browseSel : {});
+        setBrowseReveal(snap && snap.browseReveal ? snap.browseReveal : {});
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [openId]);
+    // v1.0.11：进度落盘（仅在本卷确有作答/浏览动作时写，避免开卷即写空态）
+    React.useEffect(() => {
+        if (!openId)
+            return;
+        const touched = !!answerExam || !!answerReport || Object.keys(answerSel || {}).length > 0
+            || Object.keys(browseSel || {}).length > 0 || Object.keys(browseReveal || {}).length > 0
+            || learnAnsweredCount > 0 || learnIdx > 0 || learnSel != null;
+        if (!touched) {
+            return;
+        }
+        ppWriteSnap(openId, {
+            mode: paperMode,
+            answerExam, answerReport, answerSel, answerFlagNos: Array.from(answerFlags || []),
+            answerIdx, answerLeft, answerPaused,
+            learnIdx, learnSel, learnReveal, learnCorrectCount, learnAnsweredCount,
+            browseIdx, browseSel, browseReveal,
+            savedAt: Date.now(),
+        });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [openId, paperMode, answerExam, answerReport, answerSel, answerFlags, answerIdx, answerLeft, answerPaused, learnIdx, learnSel, learnReveal, learnCorrectCount, learnAnsweredCount, browseIdx, browseSel, browseReveal]);
     // cycle-14：材料逐份折叠（用户诉求：给定材料除全局折叠外，支持材料 1/2/3/4 单独折叠展开）。
     // 键=材料段号，值=true 表示该份折叠；换卷时重置为全展开。
     const [collapsedMats, setCollapsedMats] = React.useState({});
@@ -3314,12 +3390,23 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
         // setDetail(null) + 重新 fetch 无限循环（用户感知「一直加载试卷」）。
         // 渲染用值不进取数依赖；换卷由 openId 单独驱动。
     }, [openId, api]);
+    // v1.0.11：本卷已存进度 → 顶欄显示「已保存进度」，并提供「↺ 重新开始」
+    // 顶栏标记取「当前活态」而非存储快照——写盘在 effect 里、不触发重渲染，读存储会慢一拍。
+    const ppAnsweredN = Object.keys(answerSel || {}).length;
+    const ppHasProgress = !!(answerExam || answerReport || ppAnsweredN > 0 || learnAnsweredCount > 0 || learnIdx > 0
+        || learnSel != null || Object.keys(browseSel || {}).length > 0 || Object.keys(browseReveal || {}).length > 0);
+    const ppLeftMin = Math.max(0, Math.round((Number(answerLeft) || 0) / 60));
+    const ppProgressLabel = answerExam && !answerReport
+        ? ('已答 ' + ppAnsweredN + ' 题 · 剩 ' + ppLeftMin + ' 分钟')
+        : (ppAnsweredN > 0 ? '已答 ' + ppAnsweredN + ' 题' : '学习中');
     if (openId) {
         if (!detail)
             return React.createElement(KgLoad, { label: "\u52A0\u8F7D\u8BD5\u5377\u2026" });
         return (React.createElement("div", null,
             React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
-                React.createElement("button", { style: KV_BTN, onClick: () => { setOpenId(null); setDetail(null); } }, '← 返回列表'),
+                React.createElement("button", { style: KV_BTN, onClick: () => { setOpenId(null); setDetail(null); }, "data-kg-back-list": "1" }, '← 返回列表'),
+                ppHasProgress ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.14)', color: '#059669', fontWeight: 700 }, "data-kg-progress-badge": "1" }, '✅ 已保存进度 · ' + ppProgressLabel) : null,
+                React.createElement("button", { style: { ...KV_BTN, ...(ppHasProgress ? { color: '#b45309', borderColor: 'rgba(245,158,11,.5)' } : { opacity: .55 }) }, onClick: ppResetProgress, "data-kg-reset-progress": "1", title: ppHasProgress ? '清空本卷的作答记录与计时，从头再做' : '本卷还没有作答记录' }, '↺ 重新开始'),
                 ppAutoHint ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.16)', color: '#b45309' } }, '⚡ 自动挑好的卷') : null,
                 ppAutoHint ? React.createElement("button", { style: KV_BTN, onClick: () => { setPpAutoHint(''); setPpDeepLinkApplied(true); setOpenId(null); setDetail(null); } }, '↺ 换一套整卷') : null,
                 detail.exam ? React.createElement("span", { style: KV_TAG }, detail.exam + ' ' + detail.year) : null,
@@ -3493,13 +3580,21 @@ function NativePapersView({ api, initialSubject = '', initialMode, initialPaperI
                     ], onPick: k => setFilters({ ...filters, province: filters.province === k ? '' : k }) })) : null,
             React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' } }, ['2026', '2025', '2024', '2023', '2022', '2021', '2020'].map(y => React.createElement("button", { key: y, style: { ...KV_BTN, ...(filters.year === y ? { background: 'rgba(99,102,241,.15)', color: '#6366f1', borderColor: '#6366f1' } : {}) }, onClick: () => setFilters({ ...filters, year: filters.year === y ? '' : y }) }, y))),
             !list ? React.createElement(KgLoad, { label: "\u52A0\u8F7D\u4E2D\u2026" }) : null,
-            list ? React.createElement("div", { style: { maxHeight: '52vh', overflowY: 'auto' } }, list.papers.map((p) => React.createElement("div", { key: p.id, style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 9, marginBottom: 4, cursor: 'pointer', background: 'rgba(148,163,184,.06)', fontSize: 12.5 }, onClick: () => { if (initialMode === 'answer')
-                    setPpAutoHint(''); setPpDeepLinkArmed(true); setOpenId(p.id); setDetail(null); } },
+            list ? React.createElement("div", { style: { maxHeight: '52vh', overflowY: 'auto' } }, list.papers.map((p) => {
+                // v1.0.11：列表直接标出「做过、可接着做」的卷
+                const rowSnap = ppSnapOf(p.id);
+                const rowAnswered = rowSnap && rowSnap.answerSel ? Object.keys(rowSnap.answerSel).length : 0;
+                const rowHas = !!(rowSnap && (rowSnap.answerExam || rowAnswered > 0 || rowSnap.learnAnsweredCount > 0 || Object.keys((rowSnap.browseSel || {})).length > 0));
+                return React.createElement("div", { key: p.id, style: { display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 9, marginBottom: 4, cursor: 'pointer', background: 'rgba(148,163,184,.06)', fontSize: 12.5 }, onClick: () => { if (initialMode === 'answer')
+                    { setPpAutoHint(''); setPpDeepLinkArmed(true); }
+                    setOpenId(p.id); setDetail(null); } },
                 React.createElement("span", { style: { width: 46, fontWeight: 700, color: '#6366f1' } }, p.year || '—'),
                 React.createElement("span", { style: { width: 58, color: 'var(--text-muted)' } }, p.province || p.exam),
                 React.createElement("span", { style: { flex: 1 } }, p.subject + ' · ' + p.paperType),
+                rowHas ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.14)', color: '#059669', fontWeight: 700 }, "data-kg-row-progress": "1" }, '✅ 接着做' + (rowAnswered ? ' · 已答 ' + rowAnswered : '')) : null,
                 React.createElement("span", { style: { color: 'var(--text-muted)', fontSize: 11.5 } }, p.questionCount + ' 题'),
-                p.verified ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.12)', color: '#10b981' } }, '已核验') : null))) : null)));
+                p.verified ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.12)', color: '#10b981' } }, '已核验') : null);
+            })) : null)));
 }
 /** 专题 → 练习枢纽 */
 /**

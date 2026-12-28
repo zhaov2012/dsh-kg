@@ -21,7 +21,7 @@ import { React } from '../ui-kit.js';
  */
 export function useApiMany(fetcher, paths, deps) {
     const [data, setData] = React.useState(null);
-    const [loading, setLoading] = React.useState(paths.some(p => p.path));
+    const [loading, setLoading] = React.useState((paths || []).some(p => p && p.path));
     const [err, setErr] = React.useState('');
     /**
      * cycle-54 修复（状态管理基建正确性）：原 effect 依赖仅 [deps]，paths 内容变化时
@@ -30,26 +30,35 @@ export function useApiMany(fetcher, paths, deps) {
      * 对 paths 做**纯内容序列化**（只读 key/path/fallbackNull，忽略函数/引用差异）作为稳定依赖，
      * 既覆盖内容变化，又不会因内联新数组每次渲染触发无限重取（引用比较的陷阱）。
      */
-    const pathsKey = JSON.stringify((paths || []).map(p => [p && p.key, p && p.path, !!(p && p.fallbackNull)]));
+    const list = Array.isArray(paths) ? paths.filter(p => p && p.key) : [];
+    const pathsKey = JSON.stringify(list.map(p => [p.key, p.path, !!p.fallbackNull]));
     React.useEffect(() => {
         let cancelled = false;
+        setErr('');
+        if (!list.length) {
+            setData({});
+            setLoading(false);
+            return;
+        }
         setLoading(true);
         (async () => {
             try {
-                const results = await Promise.all(paths.map(p => fetcher(p.path).catch(() => null)));
+                const results = await Promise.all(list.map(p => (p.path ? fetcher(p.path).catch(() => null) : Promise.resolve(null))));
                 if (cancelled)
                     return;
                 const next = {};
                 let firstErr = '';
-                paths.forEach((p, i) => {
+                list.forEach((p, i) => {
                     const d = results[i];
                     if (d && d.error) {
-                        if (!firstErr)
+                        next[p.key] = null;
+                        if (!firstErr && !p.fallbackNull)
                             firstErr = String(d.error);
                         return;
                     }
-                    if (!d && !p.fallbackNull) {
-                        if (!firstErr)
+                    if (!d) {
+                        next[p.key] = null;
+                        if (!firstErr && !p.fallbackNull)
                             firstErr = p.key + ' 请求失败';
                         return;
                     }
@@ -59,8 +68,10 @@ export function useApiMany(fetcher, paths, deps) {
                 setErr(firstErr);
             }
             catch (e) {
-                if (!cancelled)
+                if (!cancelled) {
+                    setData(null);
                     setErr(String((e && e.message) || e));
+                }
             }
             finally {
                 if (!cancelled)
@@ -68,6 +79,6 @@ export function useApiMany(fetcher, paths, deps) {
             }
         })();
         return () => { cancelled = true; };
-    }, [...deps, pathsKey]);
+    }, [...(Array.isArray(deps) ? deps : []), pathsKey]);
     return { data, loading, err };
 }

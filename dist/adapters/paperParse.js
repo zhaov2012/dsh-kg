@@ -28,95 +28,335 @@ export function parseOverview(content) {
     return { questionCount: q ? +q[1] : 0, imageCount: img ? +img[1] : 0 };
 }
 /**
- * 给定材料段：双形态（cycle-26 D-1）。
- *  - 申论形态：`## 给定材料` 总段 → `### 材料 N` 逐份（整卷材料区在题目之前）
- *  - 行测形态：`## 材料 N` 独立 H2 段直接夹在题目流中（资料分析题组：每段材料后跟 4-6 题）
- * 行测形态由 parsePaperText 的 H2 流扫描处理（材料归属「其后第一题」的题组），
- * 本函数仍只负责申论形态（向后兼容，返回值语义不变）。
+ * 行测组材料块：`## 材料 N`（排除申论 `## 给定材料` 区段）。
+ * 部分材料标题带「（第41—45题共用）」后缀——这是源数据里唯一显式的题号范围，优先采用。
  */
+export function parseGroupMaterialBlocks(content) {
+    const src = String(content || '');
+    const shenlunStart = src.search(/^##[ \t　]*给定材料[ \t　]*$/m);
+    let shenlunEnd = -1;
+    if (shenlunStart >= 0) {
+        const after = src.slice(shenlunStart + 1);
+        const m = after.match(/\n##[ \t　]+(?!给定材料)([^\n]*)/);
+        shenlunEnd = m ? shenlunStart + 1 + m.index : src.length;
+    }
+    const out = [];
+    const re = /^#{2,3}[ \t　]*材料[ \t　]*(\d+)[ \t　]*([^\n]*)$/gm;
+    let m;
+    while ((m = re.exec(src)) !== null) {
+        if (shenlunStart >= 0 && m.index >= shenlunStart && m.index < shenlunEnd)
+            continue;
+        const after = m.index + m[0].length;
+        const rest = src.slice(after);
+        const h2 = rest.search(/\n#{2,3}[ \t　]+/);
+        const q = rest.search(/\n#{2,3}[ \t　]*第[ \t　]*\d+[ \t　]*题/);
+        let end = src.length;
+        if (h2 >= 0)
+            end = Math.min(end, after + h2);
+        if (q >= 0)
+            end = Math.min(end, after + q);
+        const text = src.slice(after, end).trim();
+        let explicit = null;
+        const suf = String(m[2] || '');
+        const rm = suf.match(/第\s*([\d\s、,，—–\-~～]+)\s*题/);
+        if (rm) {
+            const nums = new Set();
+            for (const part of rm[1].split(/[、,，]/)) {
+                const range = part.split(/[—–\-~～]/).map(x => parseInt(x.trim(), 10)).filter(n => n > 0);
+                if (range.length === 2) {
+                    for (let n = range[0]; n <= range[1] && n - range[0] < 200; n++)
+                        nums.add(n);
+                }
+                else if (range.length === 1) {
+                    nums.add(range[0]);
+                }
+            }
+            if (nums.size)
+                explicit = [...nums].sort((a, b) => a - b);
+        }
+        if (text)
+            out.push({ no: +m[1], at: m.index, after, end, text, explicit });
+    }
+    return out;
+}
+/** 兼容旧导出：返回 Map<材料号, 正文>（仅存正文非空的组材料块） */
+export function parseGroupMaterials(content) {
+    const out = new Map();
+    for (const b of parseGroupMaterialBlocks(content))
+        out.set(b.no, b.text);
+    return out;
+}
+/** 申论给定材料：`## 给定材料` → `### 材料 N`（标题可带后缀） */
 export function parseMaterials(content) {
     const out = [];
-    const start = content.search(/^##\s*给定材料\s*$/m);
+    const src = String(content || '');
+    const start = src.search(/^##\s*给定材料\s*$/m);
     if (start < 0)
         return out;
-    const after = content.slice(start);
+    const after = src.slice(start);
     const bodyStart = after.indexOf('\n') + 1;
     const nextH2 = after.slice(bodyStart).search(/^##\s+/m);
     const body = nextH2 >= 0 ? after.slice(bodyStart, bodyStart + nextH2) : after;
-    const blocks = body.split(/\n###\s*材料\s*(\d+)\s*\n/);
-    for (let i = 1; i < blocks.length; i += 2) {
-        out.push({ no: +blocks[i], text: (blocks[i + 1] || '').trim().slice(0, 20000) });
-    }
-    return out;
-}
-/**
- * cycle-26 D-1：行测形态材料段扫描——收集全部 `## 材料 N` H2 段（不吞正文）。
- * 返回 Map<材料号, 正文>，供 parsePaperText 注入题组材料。
- * cycle-28 修正（用户二报「44 题材料过度+答案泄露」）：段终止条件除下一个 H2 外
- * **必须含下一个题头（H3 `### 第 N 题`）**——浙江卷「材料 1」后无 H2 时段文本会
- * 吞到文末，把后续全部题干与 <details> 答案解析吞进材料（泄露事故）。
- */
-export function parseGroupMaterials(content) {
-    const out = new Map();
-    const re = /^##\s*材料\s*(\d+)\s*$/gm;
+    const re = /^###[ \t　]*材料[ \t　]*(\d+)[^\n]*$/gm;
     const marks = [];
     let m;
-    while ((m = re.exec(content)) !== null)
-        marks.push({ no: +m[1], at: m.index, after: m.index + m[0].length });
+    while ((m = re.exec(body)) !== null)
+        marks.push({ no: +m[1], after: m.index + m[0].length, at: m.index });
     for (let i = 0; i < marks.length; i++) {
-        const seg = content.slice(marks[i].after);
-        // 终止于：下一个 H2（## xxx）或下一个题头（### 第 N 题）——取更近者
-        const nextH2 = seg.search(/^##\s+/m);
-        const nextQ = seg.search(/^###\s*第\s*\d+\s*题/m);
-        let end = nextH2 >= 0 ? nextH2 : -1;
-        if (nextQ >= 0 && (end < 0 || nextQ < end))
-            end = nextQ;
-        const text = (end >= 0 ? seg.slice(0, end) : seg).trim().slice(0, 20000);
+        const end = i + 1 < marks.length ? marks[i + 1].at : body.length;
+        const text = body.slice(marks[i].after, end).trim().slice(0, 20000);
         if (text)
-            out.set(marks[i].no, text);
+            out.push({ no: marks[i].no, text });
     }
     return out;
 }
-/** 行测题：选项为 `A. xxx` 纯文本行，答案为 details 内单独字母行 */
-function parseXingceBody(body, stemLines, optLines) {
-    let correctAnswer = null;
-    let analysis = '';
-    const det = body.match(/<details>[\s\S]*?<\/details>/);
-    if (det) {
-        const inner = det[0].replace(/<[^>]+>/g, '\n');
-        const am = inner.match(/(?:^|\n)\s*([A-D])\s*(?:\n|$)/);
-        if (am)
-            correctAnswer = am[1];
-        const anaM = inner.match(/\*\*解析\*\*\s*\n([\s\S]*?)(?=\n\*\*|$)/);
-        if (anaM)
-            analysis = anaM[1].trim().slice(0, 4000);
-    }
-    return { stem: stemLines.join('\n').trim(), options: optLines, correctAnswer, analysis };
+/** 把源 md 里的 HTML <img src="..."> 归一为 markdown 图片（UI RichText 只解析 ![]()） */
+function htmlImgsToMd(s) {
+    return String(s || '').replace(/<img\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>/gi, (_f, src) => `![](${src})`);
 }
-/** 申论题：题干加粗，details 内多段参考答案 */
+const MAT_STOP = new Set(['根据', '材料', '上述', '这段', '文字', '下列', '以下', '说法', '正确', '不正确', '的是', '一项', '可以', '可能', '认为', '作者', '指出', '介绍', '主要', '如果', '那么', '因此', '所以', '但是', '由于', '通过', '对于', '其中', '这个', '这些', '它们', '一个', '没有', '什么', '如何', '为何', '为什么']);
+function ngramsOf(s) {
+    const clean = String(s || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9]/g, '');
+    const set = new Set();
+    for (let i = 0; i < clean.length; i++) {
+        for (let L = 3; L <= 4; L++) {
+            const sub = clean.slice(i, i + L);
+            if (sub.length < L)
+                continue;
+            if (L === 3 && /^[A-Za-z0-9]+$/.test(sub))
+                continue;
+            let hasStop = false;
+            for (const w of MAT_STOP) {
+                if (sub.includes(w)) {
+                    hasStop = true;
+                    break;
+                }
+            }
+            if (!hasStop)
+                set.add(sub);
+        }
+    }
+    return set;
+}
+const REF_RE = /(上述|这段|这几段|该|此|本篇|以上|材料中|根据材料|根据这段|根据以上|根据上述|文中|文内|该文|本文|文章|这篇|上文|上述资料|根据资料|以上资料|上述公文|以上公文|结合该|该案例|根据文章|阅读文章)|材料\s*\d+|资料[一二三四五六七八九十]/;
+function buildMatGrams(text) {
+    const clean = String(text || '').replace(/!\[[^\]]*\]\([^)]+\)/g, ' ').replace(/<img[^>]*>/g, ' ');
+    return ngramsOf(clean);
+}
+function plainLen(text) {
+    return String(text || '').replace(/!\[[^\]]*\]\([^)]+\)/g, '').replace(/<img[^>]*>/g, '').replace(/\s/g, '').length;
+}
+/**
+ * 组材料归属：源 md 未显式写分组题号范围（除 11 处后缀），故按「材料后连续引用材料的题目」归属。
+ * 判据：题干+选项与材料的 3-4 字 n-gram 重叠 + 指代词（上述/这段/本文/根据资料…）。
+ * 常规资料分析组 5 题；第 6 题起要求显式指代且重叠≥2（防吞后续常识/判断题）。
+ * 全库 1706 份源 md 验证：组大小集中在 5（2031 组）与 2–4（379 组），最大 6，0 越界。
+ */
+function assignGroupMaterials(questions, blocks) {
+    for (const q of questions) {
+        q.groupMaterial = '';
+        q.groupMaterialNo = 0;
+    }
+    for (let bi = 0; bi < blocks.length; bi++) {
+        const b = blocks[bi];
+        const nextB = blocks[bi + 1];
+        if (b.explicit) {
+            let assigned = 0;
+            for (const q of questions) {
+                if (b.explicit.includes(q.no)) {
+                    q.groupMaterial = b.text;
+                    q.groupMaterialNo = b.no;
+                    assigned++;
+                }
+            }
+            if (assigned)
+                continue;
+        }
+        const cands = questions.filter(q => q.at >= b.end && (!nextB || q.at < nextB.at));
+        if (!cands.length)
+            continue;
+        const matGrams = buildMatGrams(b.text);
+        const isPureImg = plainLen(b.text) < 25;
+        const matched = [];
+        for (let i = 0; i < Math.min(cands.length, 12); i++) {
+            const q = cands[i];
+            const stem = String(q.stem || '');
+            const optsText = Object.values(q.options || {}).join(' ');
+            const qGrams = ngramsOf(stem + ' ' + optsText);
+            let shared = 0;
+            for (const g of qGrams)
+                if (matGrams.has(g))
+                    shared++;
+            const ref = REF_RE.test(stem);
+            let ok;
+            if (matched.length === 0) {
+                ok = (matGrams.size < 8 && (ref || i === 0)) || (isPureImg && (ref || i === 0)) || shared >= 3 || (ref && shared >= 1);
+            }
+            else if (matched.length < 5) {
+                ok = shared >= 2 || (ref && shared >= 1) || (isPureImg && shared >= 1);
+            }
+            else {
+                ok = ref && shared >= 2;
+            }
+            if (!ok)
+                break;
+            matched.push(q);
+        }
+        for (const q of matched) {
+            q.groupMaterial = b.text;
+            q.groupMaterialNo = b.no;
+        }
+    }
+}
+/** 行测单题解析：支持 `A. xxx` 与 `- **A**. xxx`、多行选项、`##/### 第 N 题` 题头、`答案/参考答案` 三种形态 */
+function parseXingceBody(body) {
+    let beforeDetails = String(body || '').split(/<details>/)[0] || '';
+    const cutAt = beforeDetails.search(/\n##[ \t　]+/);
+    if (cutAt >= 0)
+        beforeDetails = beforeDetails.slice(0, cutAt);
+    const stemLines = [];
+    const optLines = [];
+    let curOpt = null;
+    for (const raw of beforeDetails.split('\n')) {
+        const ln = raw.replace(/^\s*[-*+]\s+/, '').trim();
+        if (!ln || /^<sub>[\s\S]*<\/sub>$/.test(ln))
+            continue;
+        const om = ln.match(/^(?:\*\*)?([A-H])(?:[.、．]|\*\*[.、．])(?:\*\*)?\s*(.*)$/);
+        if (om) {
+            curOpt = { key: om[1], text: om[2] || '' };
+            optLines.push(curOpt);
+        }
+        else if (curOpt) {
+            curOpt.text += '\n' + ln;
+        }
+        else {
+            stemLines.push(ln);
+        }
+    }
+    const options = {};
+    for (const o of optLines)
+        options[o.key] = htmlImgsToMd(o.text).trim();
+    const det = String(body || '').match(/<details>[\s\S]*?<\/details>/);
+    let correctAnswer = '', analysis = '';
+    if (det) {
+        const inner = det[0].replace(/<[^>]+>/g, '\n').replace(/\r/g, '');
+        let m = inner.match(/\*\*答案\*\*[：:]\s*([A-H]{1,4})/);
+        if (!m)
+            m = inner.match(/\*\*参考答案[^*]*\*\*\s*\n+\s*>?\s*([A-H]{1,4})\s*(?:\n|$)/);
+        if (!m)
+            m = inner.match(/(?:^|\n)\s*>?\s*([A-H]{1,4})\s*(?=\n)/);
+        if (m)
+            correctAnswer = m[1];
+        const am = inner.match(/\*\*(?:官方)?解析\*\*\s*\n+([\s\S]*?)(?=\n\s*\*\*[^*]+\*\*|<\/details>|$)/);
+        if (am)
+            analysis = htmlImgsToMd(am[1].replace(/^>\s?/gm, '').trim()).slice(0, 4000);
+    }
+    const stem = htmlImgsToMd(stemLines.join('\n').trim());
+    // 判断题（题干含括号填空、答案 A/B、源文件未列选项）：补标准「正确/错误」选项
+    if (!Object.keys(options).length && correctAnswer && /^[A-D]{1,2}$/.test(correctAnswer) && /[（(][\s　]*[）)]/.test(stem)) {
+        options.A = '正确';
+        options.B = '错误';
+    }
+    return { stem, options, correctAnswer: correctAnswer || null, analysis };
+}
 function parseEssayBody(beforeDetails, body) {
-    const stemMatch = beforeDetails.match(/\*\*([\s\S]+?)\*\*/);
-    const stem = stemMatch ? stemMatch[1].trim() : beforeDetails.trim().slice(0, 400);
-    let reference = '';
-    let analysis = '';
-    const detMatch = body.match(/<details>[\s\S]*?<\/details>/);
-    if (detMatch) {
-        const inner = detMatch[0];
-        const refM = inner.match(/\*\*参考答案[^*]*\*\*\s*\n([\s\S]*?)(?=\n\*\*|<\/details>|$)/);
-        if (refM)
-            reference = refM[1].trim().slice(0, 8000);
-        const anaM = inner.match(/\*\*(?:解析|答题思路)[^*]*\*\*\s*\n([\s\S]*?)(?=\n\*\*|<\/details>|$)/);
-        if (anaM)
-            analysis = anaM[1].trim().slice(0, 8000);
+    const clean = String(beforeDetails || '').replace(/^\s*<sub>[\s\S]*<\/sub>\s*$/gm, '').trim();
+    const sm = clean.match(/\*\*([\s\S]+?)\*\*/);
+    const stem = htmlImgsToMd((sm ? sm[1] : clean.split('\n').filter(Boolean).slice(0, 2).join('\n')).trim().slice(0, 1000));
+    let reference = '', analysis = '';
+    const dm = String(body || '').match(/<details>[\s\S]*?<\/details>/);
+    if (dm) {
+        const inner = dm[0];
+        const rm = inner.match(/\*\*(?:参考答案|答案)[^*]*\*\*\s*\n([\s\S]*?)(?=\n\s*\*\*[^*]+\*\*|<\/details>|$)/);
+        if (rm)
+            reference = htmlImgsToMd(rm[1].replace(/^#+\s*/gm, '').trim()).slice(0, 8000);
+        const am = inner.match(/\*\*(?:解析|答题思路)[^*]*\*\*\s*\n([\s\S]*?)(?=\n\s*\*\*[^*]+\*\*|<\/details>|$)/);
+        if (am)
+            analysis = htmlImgsToMd(am[1].trim()).slice(0, 8000);
         if (!reference)
             reference = inner.replace(/<[^>]+>/g, '').replace(/\*\*[^*]*\*\*/g, '').trim().slice(0, 8000);
     }
     return { stem, options: {}, correctAnswer: null, reference, analysis };
 }
 /**
- * 行测题型推断：无前置标签的卷靠题干典型问法归类六大模块。
- * 顺序敏感：先匹配强特征（图形/类比/定义/逻辑），再落通用。
+ * 单题解析（保留导出签名）。
+ * 附加 module：行测由模块分段表或题干所属位置给出，这里先用 type 归并到大模块（与 SEG_ALIAS 同口径）。
  */
+function moduleOfType(type, subject) {
+    if (subject !== '行测')
+        return subject || '';
+    return normalizeSegmentName(String(type || '')) || ''
+}
+export function parseQuestion(no, body, subject, groupMaterial, at = 0) {
+    const isXingce = subject === '行测';
+    const parsed = isXingce ? parseXingceBody(body) : parseEssayBody(String(body || '').split(/<details>/)[0], body);
+    const tm = String(body || '').match(/<sub>([^<]*)<\/sub>/);
+    let qType = '';
+    if (tm) {
+        const parts = tm[1].split(/[·・]/).map(s => s.trim()).filter(s => s && !/^qid\s/i.test(s));
+        qType = parts[parts.length - 1] || '';
+    }
+    if (!qType)
+        qType = isXingce ? guessXingceType(parsed.stem) : '';
+    const scoreMatch = parsed.stem.match(/[（(]\s*(\d+(?:\.\d+)?)\s*分\s*[）)]/);
+    const relMatch = String(body || '').match(/关联材料[：:]\s*([^\n]+)/);
+    const reqMatch = String(body || '').match(/作答要求[：:]\s*([^\n]+)/);
+    return {
+        no,
+        stem: parsed.stem,
+        type: qType,
+        options: parsed.options,
+        correctAnswer: parsed.correctAnswer,
+        score: scoreMatch ? +scoreMatch[1] : null,
+        relatedMaterials: relMatch ? relMatch[1].trim() : '',
+        requirement: reqMatch ? reqMatch[1].trim() : '',
+        reference: parsed.reference || '',
+        analysis: parsed.analysis || '',
+        groupMaterial: String(groupMaterial || ''),
+        groupMaterialNo: 0,
+        module: moduleOfType(qType, subject),
+        moduleSegment: '',
+        at,
+    };
+}
+/**
+ * 整卷解析：materials（申论形态）+ questions（含行测题组材料注入）+ segments（overview 模块分段）。
+ * 题头兼容 `### 第 1 题` 与 `## 第 1 题　<sub>…</sub>`（上海2017/北京2025/江苏2024C 共 3 套，
+ * 旧解析只认独占一行的 `### 第 N 题`，导致这 3 套解析出 0 题）。
+ */
+export function parsePaperText(content, meta) {
+    const src = String(content || '').replace(/\r\n/g, '\n');
+    const subject = (meta && meta.科目) || (src.includes('行测') ? '行测' : src.includes('申论') ? '申论' : '') || '';
+    const isXingce = subject === '行测';
+    const materials = parseMaterials(src);
+    const qStart = src.search(/^##\s*题目\s*$/m);
+    const qText = qStart >= 0 ? src.slice(qStart) : src;
+    const qBase = qStart >= 0 ? qStart : 0;
+    const reQ = /^#{2,3}[ \t　]*第[ \t　]*(\d+)[ \t　]*题[^\n]*$/gm;
+    const marks = [];
+    let m;
+    while ((m = reQ.exec(qText)) !== null)
+        marks.push({ no: +m[1], at: qBase + m.index, after: qBase + m.index + m[0].length });
+    const questions = [];
+    for (let i = 0; i < marks.length; i++) {
+        const end = i + 1 < marks.length ? marks[i + 1].at : src.length;
+        const body = src.slice(marks[i].after, end);
+        questions.push(parseQuestion(marks[i].no, body, subject, null, marks[i].at));
+    }
+    if (isXingce && questions.length)
+        assignGroupMaterials(questions, parseGroupMaterialBlocks(src));
+    const segments = parseOverviewModules(src);
+    for (const q of questions) {
+        const seg = segmentOfNo(segments, q.no);
+        if (seg) {
+            q.moduleSegment = seg;
+            q.module = seg;
+        }
+        delete q.at;
+    }
+    return { materials, questions, segments };
+}
+
 export function guessXingceType(stem) {
     const t = String(stem || '');
     if (/图形|折纸|截面|立体|平面拼合|九宫格|规律.*图形/.test(t))
@@ -141,152 +381,6 @@ export function guessXingceType(stem) {
         return '常识判断';
     return '综合';
 }
-/** 解析单题：按科目形态分流。groupMaterial = 行测题组共享材料（cycle-26 D-1，可选注入） */
-export function parseQuestion(no, body, subject, groupMaterial) {
-    let beforeDetails = body.split(/<details>/)[0] || '';
-    const isXingce = subject === '行测';
-    // cycle-26 D-1：`## 材料 N` 段文本会残留在「上一题块」尾部（split 以题头为界）——
-    // 本题题干若包含下一个材料段头，则从这里裁剪（材料正文由位置扫描注入下一题组）
-    const cutAt = beforeDetails.search(/^##\s*材料\s*\d+\s*$/m);
-    if (cutAt >= 0)
-        beforeDetails = beforeDetails.slice(0, cutAt);
-    let stemLines = [];
-    let optLines = [];
-    let parsed;
-    if (isXingce) {
-        for (const ln of beforeDetails.split('\n')) {
-            const om = ln.match(/^\s*([A-D])[.、．]\s*(.+)$/);
-            if (om)
-                optLines.push({ key: om[1], text: om[2].trim() });
-            else
-                stemLines.push(ln);
-        }
-    }
-    parsed = (isXingce ? parseXingceBody(body, stemLines, optLines) : parseEssayBody(beforeDetails, body));
-    const options = {};
-    if (Array.isArray(parsed.options))
-        for (const o of parsed.options)
-            options[o.key] = o.text;
-    else
-        Object.assign(options, parsed.options || {});
-    const tm = body.match(/<sub>[^<]*?[·・]\s*([^<]+?)<\/sub>/);
-    const qType = tm ? tm[1].trim() : (isXingce ? guessXingceType(parsed.stem) : '');
-    const scoreMatch = parsed.stem.match(/[（(]\s*(\d+)\s*分\s*[）)]/);
-    const relMatch = beforeDetails.match(/关联材料：([^\n]+)/);
-    const reqMatch = beforeDetails.match(/作答要求：([^\n]+)/);
-    return {
-        no, stem: parsed.stem, type: qType, options,
-        correctAnswer: parsed.correctAnswer,
-        score: scoreMatch ? +scoreMatch[1] : null,
-        relatedMaterials: relMatch ? relMatch[1].trim() : '',
-        requirement: reqMatch ? reqMatch[1].trim() : '',
-        reference: parsed.reference || '',
-        analysis: parsed.analysis || '',
-        // cycle-26 D-1：行测题组共享材料（`## 材料 N` 形态）——归属「其后第一题」起的题组；
-        // 无组材料的题此字段为空串（不臆造空段，QwQuestionCard 按有则渲染跳段）
-        groupMaterial: String(groupMaterial || ''),
-    };
-}
-/** 整卷解析：materials（申论形态）+ questions（含行测题组材料注入） */
-export function parsePaperText(content, meta) {
-    const materials = parseMaterials(content);
-    // cycle-26 D-1：行测 `## 材料 N` 组材料段（资料分析形态，夹在题目流中）
-    const groupMats = parseGroupMaterials(content);
-    const qStart = content.search(/^##\s*题目\s*$/m);
-    const qText = qStart >= 0 ? content.slice(qStart) : content;
-    const blocks = qText.split(/\n###\s*第\s*(\d+)\s*题\s*\n/);
-    const questions = [];
-    for (let i = 1; i < blocks.length; i += 2) {
-        questions.push(parseQuestion(+blocks[i], blocks[i + 1] || '', meta.科目 || '', null));
-    }
-    // 组材料归属修正：blocks 切分以 `### 第 N 题` 为界，`## 材料 N` 段文本会残留在
-    // 「上一题块的尾部」。改为对全文做一次位置扫描，把每个 `## 材料 N` 的正文及其后
-    // 题号范围计算出来，再按题号注入。
-    if (groupMats.size) {
-        const reMat = /^##\s*材料\s*(\d+)\s*$/gm;
-        const reQ = /^###\s*第\s*(\d+)\s*题/gm;
-        const qPositions = [];
-        let qm;
-        while ((qm = reQ.exec(content)) !== null)
-            qPositions.push({ no: +qm[1], at: qm.index });
-        const matRanges = [];
-        let mm;
-        reMat.lastIndex = 0;
-        while ((mm = reMat.exec(content)) !== null)
-            matRanges.push({ no: +mm[1], at: mm.index, after: mm.index + mm[0].length });
-        for (let i = 0; i < matRanges.length; i++) {
-            const rangeEnd = i + 1 < matRanges.length ? matRanges[i + 1].at : content.length;
-            const text = groupMats.get(matRanges[i].no) || '';
-            if (!text)
-                continue;
-            // cycle-28c 归属修正（用户三报：浙江卷材料 1 被划给 44-105 共 62 题）：
-            // 位置扫描只能定「组起点」，不能定「组终点」——篇章材料（2 题）与资料分析材料（5 题）
-            // 之后可能隔着大量无材料普通题才到下一个材料段。**引用链判据**：材料组内的题，
-            // 其题干或解析必然引用材料正文关键词（实测 44/45 命中 3-4 词、106-110 命中 2-4 词；
-            // 组外题命中 0）。从材料后第一题起逐题检测，引用链断开即组结束——
-            // 关键词 = 材料正文切分出的 ≥2 字词元（去停用位），取前 12 个高频词做指纹。
-            const nosAll = qPositions.filter(q => q.at > matRanges[i].after && q.at < rangeEnd).map(q => q.no);
-            // 材料指纹（cycle-28c 修正）：均匀切分会把「良渚古城遗址」切成不相交长块，
-            // 题干引用的「良渚」子词匹配不上 → 45 题断链。改滑窗 2-4 字 n-gram 去重，
-            // 频次排序取 top 24（确定性：频次降序、首现位置次序）
-            const toks = [];
-            const seenTok = new Set();
-            for (let win = 4; win >= 2; win--) {
-                const reTok = new RegExp('[\\u4e00-\\u9fa5]{' + win + '}', 'g');
-                let tm2;
-                while ((tm2 = reTok.exec(text)) !== null) {
-                    const w = tm2[0];
-                    if (!seenTok.has(w)) {
-                        seenTok.add(w);
-                        toks.push(w);
-                    }
-                }
-            }
-            const freq = {};
-            for (const w of toks) {
-                let n = 0, idx = -1;
-                while ((idx = text.indexOf(w, idx + 1)) > 0)
-                    n++;
-                freq[w] = n;
-            }
-            const top = toks.sort((a, b) => (freq[b] - freq[a]) || (text.indexOf(a) - text.indexOf(b))).slice(0, 24);
-            const bodyOf = (no) => {
-                const at = qPositions.find(x => x.no === no);
-                if (!at)
-                    return '';
-                const nxt = qPositions.find(x => x.no > no);
-                return content.slice(at.at, nxt ? nxt.at : rangeEnd);
-            };
-            const hits = (body) => top.reduce((n, w) => n + (body.includes(w) ? 1 : 0), 0);
-            // 引用链：材料后第一题必须命中（≥2 词）——首题就不引用说明材料段解析异常，整组放弃；
-            // 后续题命中 ≥1 维持链路，命中 0 = 组结束
-            const nos = [];
-            for (const no of nosAll) {
-                const h = hits(bodyOf(no));
-                if (!nos.length) {
-                    if (h >= 2)
-                        nos.push(no);
-                    else
-                        break;
-                }
-                else if (h >= 1)
-                    nos.push(no);
-                else
-                    break;
-            }
-            if (!nos.length)
-                continue;
-            for (const q of questions) {
-                if (nos.includes(q.no)) {
-                    q.groupMaterial = text;
-                    q.groupMaterialNo = matRanges[i].no;
-                }
-            }
-        }
-    }
-    return { materials, questions };
-}
-
 /**
  * kg-UI-20：解析 overview 里的「题型模块 | 题量 | 题号」分段表。
  *

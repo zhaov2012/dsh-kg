@@ -49,7 +49,7 @@ export const DOMAINS = [
         id: 'question',
         label: '练习题',
         sources: ['xingcezhenti', 'xingce-app', 'qiuzhao-epi-bank', 'civil-exam-agent'],
-        ready: [{ table: 'question', where: "source_id IN ('xingcezhenti','xingce-app','qiuzhao-epi-bank','civil-exam-agent')" }],
+        ready: [{ table: 'question', where: "source_id IN ('gwy-zhenti','naoku','xingcezhenti','xingce-app','qiuzhao-epi-bank','civil-exam-agent')" }],
         views: ['practice', 'dashboard'],
         desc: '模块化练习题（行测六模块 + 五维标注），供练习/回炉/统计供数',
         ingestMode: 'sync',

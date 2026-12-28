@@ -19,7 +19,7 @@
  *   既有端点字段零删改；新能力全部走 `/api/pool/*`。
  *   任何异常收敛为 `{ error }`（HTTP 200），绝不向路由层冒泡（崩溃安全纪律）。
  */
-import { poolDb, poolDbStatus, poolStats, poolDbBytes, getMeta, getCachedStats, invalidateStatsCache, studyEventStats, POOL_TABLES, POOL_SCHEMA_VERSION, setRebuilding, withReadConnAsync, isRebuilding, recentDoneIds } from '../adapters/poolDb.js';
+import { poolDb, poolDbStatus, poolStats, poolDbBytes, getMeta, getCachedStats, invalidateStatsCache, studyEventStats, POOL_TABLES, POOL_SCHEMA_VERSION, setRebuilding, withReadConnAsync, isRebuilding, recentDoneIds , ensurePoolDbOpen} from '../adapters/poolDb.js';
 // v9：抽题配额与加权抽样收敛到内核（唯一事实源，srs 与本域共用）
 // weaknessWeight 一并从内核取（cycle-50 起公式单一事实源，勿在此另起一行 import）
 import { quotaPlan, weightedPickIndex, moduleWeakness, weaknessWeight } from '../shared/kernel.js';
@@ -163,7 +163,7 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
     const rebuildHistory = [];
     /** 库就绪门（未重建时诚实降级，不臆造数据） */
     function requireDb() {
-        const db = poolDb();
+        const db = poolDb() || ensurePoolDbOpen(dataDir);
         if (!db)
             return null;
         return db;

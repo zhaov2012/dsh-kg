@@ -400,6 +400,7 @@ function PoolDetail({ d, onClose, onGo, api }) {
         React.createElement("div", { style: { textAlign: 'right', marginTop: -6, marginBottom: 6, display: 'flex', justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' } },
             onGo && d.kadian ? React.createElement("button", { style: KV_BTN, onClick: () => onGo('practice', { kadian: d.kadian }) }, "\u270F\uFE0F \u7EC3\u6B64\u77E5\u8BC6\u70B9 \u203A") : null,
             onGo && d.module ? React.createElement("button", { style: KV_BTN, onClick: () => onGo('practice', { module: d.module }) }, "\uD83C\uDFAF \u7EC3\u6B64\u6A21\u5757 \u203A") : null,
+            onGo && (d.canonicalId || d.id) ? React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, fontWeight: 700 }, onClick: () => onGo('practice', { questionId: d.canonicalId || d.id }) }, "🎯 练这道题 ›") : null,
             api ? React.createElement(PoolAddWrongBtn, { d: d, api: api }) : null,
             React.createElement("button", { style: KV_BTN, onClick: onClose }, "\u5173\u95ED")),
         React.createElement("div", { style: { fontSize: 10, color: 'var(--text-muted,#64748b)', marginBottom: 4 } },
@@ -466,7 +467,7 @@ function PoolDetail({ d, onClose, onGo, api }) {
  * ⚠️ 早退守卫用 `st === null`（未加载）而不是 `!st`（未就绪）——未就绪是**合法状态**，
  *    必须在视图内降级展示（卡片级），不能提前 return 把整个视图清空。
  */
-export function NativePoolView({ api, initialModule, initialCategory = '', initialQuery = '', onGo }) {
+export function NativePoolView({ api, initialModule, initialCategory = '', initialQuery = '', initialOpenId = '', onGo }) {
     /* ── hooks 顶部恒定 ── */
     const [st, setSt] = React.useState(null); // /api/pool/status
     const [q, setQ] = React.useState(''); // 检索词
@@ -514,6 +515,14 @@ export function NativePoolView({ api, initialModule, initialCategory = '', initi
      * （其余是解析里恰好出现了这几个字）→ 用户点题型看到一堆杂题。
      * 正解 = `pool/questions?category=<题型>` 按 `question.category` **等值**过滤。
      */
+    const bootOpenRef = React.useRef(false);
+    React.useEffect(() => {
+        const id0 = String(initialOpenId || '').trim();
+        if (bootOpenRef.current || !id0) return;
+        bootOpenRef.current = true;
+        pick(id0).catch((e) => { if (aliveRef.current) setErr(String((e && e.message) || e)); });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [initialOpenId]);
     const bootCatRef = React.useRef(false);
     React.useEffect(() => {
         const cat0 = String(initialCategory || '').trim();
@@ -650,11 +659,22 @@ export function NativePoolView({ api, initialModule, initialCategory = '', initi
                 setBusy(false);
         }
     }, [api, load]);
+    const detailWrapRef = React.useRef(null);
+    const scrollDetailRef = React.useRef(false);
+    React.useEffect(() => {
+        if (detail && scrollDetailRef.current) {
+            scrollDetailRef.current = false;
+            const el = detailWrapRef.current;
+            if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+    }, [detail]);
     const pick = React.useCallback(async (canonicalId) => {
         try {
+            scrollDetailRef.current = true;
             const d = await api('/pool/question?id=' + encodeURIComponent(canonicalId));
             if (!aliveRef.current)
                 return;
+            if (d && d.error) setErr(String(d.error));
             setDetail(d);
         }
         catch { /* 详情失败不打断主面板 */ }
@@ -706,13 +726,11 @@ export function NativePoolView({ api, initialModule, initialCategory = '', initi
                 sampled.strategy || '—',
                 "\uFF08\u6743\u91CD\u590D\u7528 SRS \u7684 1/(rate+0.15)\uFF0C\u4E0E\u9519\u9898\u672C\u540C\u6E90\uFF09"),
             sampled.questions.map((qq) => (React.createElement("div", { key: qq.canonicalId, style: { padding: '6px 0', borderBottom: '1px solid rgba(148,163,184,.16)' } },
-                React.createElement("div", { style: { fontSize: 11, lineHeight: 1.6, cursor: 'pointer' }, onClick: () => pick(qq.canonicalId) }, String(qq.stem || '').slice(0, 130)),
+                React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'flex-start' } },
+                    React.createElement("div", { style: { fontSize: 11, lineHeight: 1.6, cursor: 'pointer', flex: 1 }, onClick: () => pick(qq.canonicalId) }, String(qq.stem || '').slice(0, 130)),
+                    onGo && qq.canonicalId ? React.createElement("button", { style: { ...KV_BTN, padding: '1px 8px', fontSize: 10.5, flexShrink: 0 }, onClick: () => onGo('practice', { questionId: qq.canonicalId }) }, '练此题') : null),
                 React.createElement("div", { style: { fontSize: 9.5, color: 'var(--text-faint,#94a3b8)', marginTop: 2 } },
-                    qq.module || '—',
-                    " \u00B7 ",
-                    qq.sourceCount,
-                    " \u5904\u51FA\u5904 \u00B7 \u7B54\u6848 ",
-                    qq.answer || '—')))))) : null,
-        detail ? React.createElement(PoolDetail, { d: detail, onClose: () => setDetail(null), onGo: onGo, api: api }) : null,
+                    qq.module || '—', " · ", qq.sourceCount || '—', " 处出处 · 答案 ", qq.answer || qq.correctAnswer || '—')))))) : null,
+        detail ? React.createElement("div", { ref: detailWrapRef }, React.createElement(PoolDetail, { d: detail, onClose: () => setDetail(null), onGo: onGo, api: api })) : null,
         React.createElement("div", { style: { fontSize: 9.5, color: 'var(--text-faint,#94a3b8)', lineHeight: 1.7 } }, "\u7EDF\u4E00\u9898\u5E93\u662F**\u6D3E\u751F\u5C42**\uFF1A\u5168\u90E8\u5185\u5BB9\u53EF\u4ECE\u4E0A\u6E38\u91CD\u5EFA\uFF08\u4E0A\u6E38\u4ED3\u5E93\u53EA\u8BFB\uFF0C\u6C38\u4E0D\u4FEE\u6539\uFF09\u3002 \u7EDF\u4E00\u8EAB\u4EFD = qid \u4F18\u5148 \u2192 fp \u6B21\u4E4B \u2192 \u5185\u5BB9\u54C8\u5E0C\u515C\u5E95\uFF1B\u540C\u4E00\u9053\u9898\u5728\u591A\u6E90\u51FA\u73B0\u65F6\u5408\u5E76\u4E3A\u4E00\u6761\u5E76\u5217\u51FA N \u5904\u51FA\u5904\u3002")));
 }

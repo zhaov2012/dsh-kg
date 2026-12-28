@@ -20,7 +20,7 @@
  * 图片是媒体引用（L3 不做 BLOB 的既定决策），按 `rel_path` 从数据根取流，
  * 与 I-DB-1（题目事实只走池）不冲突。故 `serveImage` 保留，其余全部移除。
  */
-import { safeImagePath } from '../adapters/naokuImage.js';
+import { safeImagePath, resolveNaokuImage } from '../adapters/naokuImage.js';
 import { createReadStream, statSync } from 'node:fs';
 import { extname } from 'node:path';
 import { imageMime } from '../shared/media.js';
@@ -46,7 +46,8 @@ export function makeNaokuApi({ repoRoot }) {
             ;
             return;
         }
-        const target = safeImagePath(repoRoot, rel);
+        const target = safeImagePath(repoRoot, rel)
+                    || safeImagePath(repoRoot, resolveNaokuImage(repoRoot, rel) || '');
         if (!target) {
             try {
                 res.writeHead(404);

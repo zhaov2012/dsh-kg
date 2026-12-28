@@ -23,6 +23,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, readdirSync, statSync, cpSync, rmSync } from 'node:fs';
 import { join, resolve, relative, isAbsolute, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(HERE, '..', '..');
 /** 包内 data/（历史位置；迁移后仅作残留探测源，新数据永不写入） */
@@ -37,7 +38,7 @@ export function resolveUserDataRoot() {
     const home = process.env.DSH_HOME;
     if (home && String(home).trim())
         return join(resolve(String(home).trim()), DATA_NS);
-    return join(resolve(process.env.USERPROFILE || process.env.HOME || PKG_ROOT), '.dsh', DATA_NS);
+    return join(resolve(process.env.USERPROFILE || process.env.HOME || homedir() || PKG_ROOT), '.dsh', DATA_NS);
 }
 /** 用户数据根（模块加载期确定一次；同进程内恒定） */
 export const USER_DATA_ROOT = resolveUserDataRoot();

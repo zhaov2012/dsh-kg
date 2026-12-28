@@ -13,17 +13,18 @@
  *   · questionCount 用 parsed_question_count（详情口径），question_count 供 facet；
  *   · 申论答案在 reference（correctAnswer 恒 null），消费方双源兜底（CLAUDE C30）。
  */
-import { poolDb } from '../adapters/poolDb.js';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { parseOverviewModules, segmentOfNo } from '../adapters/paperParse.js';
+import { poolDb, ensurePoolDbOpen } from '../adapters/poolDb.js';
+import { USER_DATA_ROOT } from './dataRoot.js';
+import { readFileSync, existsSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { parsePaperText } from '../adapters/paperParse.js';
 /**
  * cycle-60 R9：方法论参考从 knowledge 表读（替代 getMethodRef 的 md 直读）。
  * 摄入时 skill 文档以 kn_id='skill:<filename>' 入 knowledge（body 上限 64KB，比 20KB 文件读更全）。
  * @param fileName METHOD_MAP 解析出的文件名（如 xingce.md）
  */
 export function poolGetMethodRef(topic, fileName) {
-    const db = poolDb();
+    const db = (poolDb() || ensurePoolDbOpen(USER_DATA_ROOT));
     if (!db || !fileName)
         return null;
     try {
@@ -39,7 +40,7 @@ export function poolGetMethodRef(topic, fileName) {
 }
 /** 卷列表（与 listPapers 同 shape：{papers,total,...}） */
 export function poolListPapers(filters = {}) {
-    const db = poolDb();
+    const db = (poolDb() || ensurePoolDbOpen(USER_DATA_ROOT));
     if (!db)
         return { papers: [], total: 0, subjects: [], provinces: [] };
     const where = [];
@@ -68,7 +69,7 @@ export function poolListPapers(filters = {}) {
     let papers = [];
     try {
         papers = db.prepare(`SELECT paper_id id, exam, region, province, year, subject, paper_type paperType,
-      question_count questionCount, parsed_question_count parsedQuestionCount, image_count imageCount,
+      COALESCE(NULLIF(parsed_question_count, 0), question_count) questionCount, parsed_question_count parsedQuestionCount, image_count imageCount,
       verified, source, nature, rel_path relPath
       FROM paper ${w} ORDER BY year DESC, paper_id LIMIT 2000`).all(...args);
     }
@@ -110,15 +111,88 @@ export function poolListPapers(filters = {}) {
     return { papers: out, total: out.length, subjects, provinces, sourceTier: 'pool' };
 }
 /**
- * 单卷详情（与 loadPaper 同 shape：{id,exam,region,year,subject,...,materials,questions,segments}）
+ * 单卷详情（与 loadPaper 同 shape：{id,exam,region,province,year,subject,...,materials,questions,segments}）
  *
- * kg-UI-20（用户 2026-12-13）：题库对真题卷只存「行测/申论」两个粗 module，且逐题 category
- * 标注错乱，答题卡因此说不出「这一题属于哪个模块」。卷内权威分段只存在于源卷 md 的
- * overview 表，故这里按 rel_path 回读源文件解析分段，给每题补 moduleSegment。
- * 读不到源文件 → segments=[] 且每题 moduleSegment=''（UI 如实退化为单区，不臆造）。
+ * 修复（G2 审查实证）：此前用 `WHERE question.paper_id = ?` 读题，但 question.canonical_id 全局唯一，
+ * 跨卷同题合并后 paper_id/q_no/group_material/material_mid 只属于「首个摄入它的 owner 卷」——
+ * 全库 519/1669 套卷因此丢题（合计少 32,467 题，如浙江2024B 标称120题只出15题，材料串成浙江A的）。
+ *
+ * 现改为：卷内完整题目以源卷 md 经 parsePaperText 权威解析为准（题数与 question_source 全库 0 偏差，
+ * 自带本卷材料、选项、答案解析、组材料归属与 overview 模块分段）；题的身份 canonicalId/qid 按
+ * question_source(source_id='gwy-zhenti', paper=卷id, seq=题号) 逐题补齐，保证交卷写流水与去重准确。
+ * md 文件缺失时兜底走 question_source JOIN question（按 seq 排序）。
  */
+const PAPER_CACHE = new Map();
+const PAPER_CACHE_MAX = 12;
+const PAPER_CACHE_TTL = 5 * 60 * 1000;
+
+function readPaperFromSourceMd(repoRoot, paperId, relPath) {
+    if (!repoRoot)
+        return null;
+    const root = resolve(repoRoot, 'gwy-zhenti');
+    const candidates = [];
+    if (relPath)
+        candidates.push(resolve(root, String(relPath)));
+    candidates.push(resolve(root, String(paperId) + '.md'));
+    for (const abs of candidates) {
+        if (!abs.startsWith(root) || !existsSync(abs))
+            continue;
+        try {
+            const st = statSync(abs);
+            const key = abs + ':' + st.mtimeMs + ':' + st.size;
+            const hit = PAPER_CACHE.get(key);
+            if (hit && Date.now() - hit.ts < PAPER_CACHE_TTL)
+                return hit.parsed;
+            const raw = readFileSync(abs, 'utf8');
+            const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+            const meta = {};
+            if (fm) {
+                for (const line of fm[1].split(/\r?\n/)) {
+                    const kv = line.match(/^([^:]+):\s*"?([^"\n]*?)"?\s*$/);
+                    if (kv)
+                        meta[kv[1].trim()] = kv[2];
+                }
+            }
+            const parsed = parsePaperText(raw, meta);
+            if (parsed.questions.length) {
+                PAPER_CACHE.set(key, { ts: Date.now(), parsed });
+                if (PAPER_CACHE.size > PAPER_CACHE_MAX) {
+                    const oldest = PAPER_CACHE.keys().next().value;
+                    PAPER_CACHE.delete(oldest);
+                }
+                return parsed;
+            }
+        }
+        catch {
+            // 尝试下一个候选路径
+        }
+    }
+    return null;
+}
+
+function parseDbOptions(raw) {
+    let options = {};
+    try {
+        if (typeof raw === 'string' && raw) {
+            const j = JSON.parse(raw);
+            if (Array.isArray(j)) {
+                for (const o of j)
+                    if (o && o.key)
+                        options[o.key] = String(o.text != null ? o.text : (o.label != null ? o.label : ''));
+            }
+            else if (j && typeof j === 'object') {
+                options = j;
+            }
+        }
+    }
+    catch {
+        options = {};
+    }
+    return options;
+}
+
 export function poolLoadPaper(paperId, repoRoot) {
-    const db = poolDb();
+    const db = (poolDb() || ensurePoolDbOpen(USER_DATA_ROOT));
     if (!db)
         return { error: '统一池未就绪' };
     let meta;
@@ -133,70 +207,78 @@ export function poolLoadPaper(paperId, repoRoot) {
     }
     if (!meta)
         return { error: `试卷不存在: ${paperId}` };
+
+    // 题号 → canonicalId/qid（本卷真实出处，避免 owner 卷串号）
+    const idByNo = new Map();
+    try {
+        for (const r of db.prepare(`SELECT qs.seq seq, qs.canonical_id canonicalId, q.qid qid
+       FROM question_source qs JOIN question q ON q.canonical_id = qs.canonical_id
+       WHERE qs.source_id = 'gwy-zhenti' AND qs.paper = ?`).all(paperId)) {
+            idByNo.set(Number(r.seq), { canonicalId: String(r.canonicalId || ''), qid: String(r.qid || '') });
+        }
+    }
+    catch { /* 无出处表时保持空 */ }
+
+    const parsed = readPaperFromSourceMd(repoRoot, paperId, meta.relPath);
     let materials = [];
-    try {
-        materials = db.prepare(`SELECT no, title, body text FROM paper_material WHERE paper_id=? AND kind='s' ORDER BY no`).all(paperId);
+    let questions = [];
+    let segments = [];
+
+    if (parsed && parsed.questions.length) {
+        materials = parsed.materials || [];
+        segments = parsed.segments || [];
+        questions = parsed.questions.map(q => {
+            const ids = idByNo.get(q.no) || { canonicalId: '', qid: '' };
+            return {
+                canonicalId: ids.canonicalId || (paperId + '#' + q.no), qid: ids.qid,
+                module: String(q.module || ''),
+                no: q.no, stem: String(q.stem || ''), type: String(q.type || ''), options: q.options || {},
+                correctAnswer: q.correctAnswer == null ? '' : String(q.correctAnswer),
+                score: q.score == null ? null : Number(q.score),
+                requirement: String(q.requirement || ''), relatedMaterials: String(q.relatedMaterials || ''),
+                reference: String(q.reference || ''), analysis: String(q.analysis || ''),
+                groupMaterial: String(q.groupMaterial || ''), groupMaterialNo: Number(q.groupMaterialNo || 0),
+                moduleSegment: String(q.moduleSegment || ''),
+            };
+        });
     }
-    catch {
-        materials = [];
-    }
-    let rows = [];
-    try {
-        // v1.0.6：补 canonical_id / qid / module —— 整卷交卷要按题写 study_event 流水
-        // （此前整卷做题在练习抽题里完全没痕迹，是「做过的题还会做到」最严重的一环）。
-        rows = db.prepare(`SELECT canonical_id, qid, module,
-      q_no no, stem, options, answer correct_answer, analysis, score,
-      requirement, reference, related_materials relatedMaterials, group_material groupMaterial,
-      material_mid, qtype
-      FROM question WHERE paper_id=? ORDER BY q_no`).all(paperId);
-    }
-    catch {
-        rows = [];
-    }
-    const questions = rows.map(r => {
-        let options = {};
+    else {
+        // md 不可读时的兜底：按卷内出处表 question_source 关联（绝不按 question.paper_id，会漏跨卷题）
+        let rows = [];
         try {
-            if (typeof r.options === 'string' && r.options)
-                options = JSON.parse(r.options);
+            rows = db.prepare(`SELECT qs.seq seq, q.canonical_id, q.qid, q.module,
+         q.stem, q.options, q.answer correct_answer, q.analysis, q.score,
+         q.requirement, q.reference, q.related_materials relatedMaterials, q.group_material groupMaterial, q.qtype
+         FROM question_source qs JOIN question q ON q.canonical_id = qs.canonical_id
+         WHERE qs.source_id = 'gwy-zhenti' AND qs.paper = ? ORDER BY qs.seq`).all(paperId);
         }
-        catch {
-            options = {};
+        catch { rows = []; }
+        if (!rows.length) {
+            try {
+                rows = db.prepare(`SELECT q_no seq, canonical_id, qid, module, stem, options, answer correct_answer, analysis, score,
+           requirement, reference, related_materials relatedMaterials, group_material groupMaterial, qtype
+           FROM question WHERE paper_id=? ORDER BY q_no`).all(paperId);
+            }
+            catch { rows = []; }
         }
-        return {
-            // v1.0.6 身份三件套：写流水与去重都靠 canonicalId（空串时写入口径自动降级）
+        try {
+            materials = db.prepare(`SELECT no, title, body text FROM paper_material WHERE paper_id=? AND kind='s' ORDER BY no`).all(paperId);
+        }
+        catch { materials = []; }
+        questions = rows.map(r => ({
             canonicalId: String(r.canonical_id || ''), qid: String(r.qid || ''),
             module: String(r.module || ''),
-            no: Number(r.no || 0), stem: String(r.stem || ''), type: String(r.qtype || ''), options,
+            no: Number(r.seq || 0), stem: String(r.stem || ''), type: String(r.qtype || ''), options: parseDbOptions(r.options),
             correctAnswer: String(r.correct_answer || ''),
             score: r.score == null ? null : Number(r.score),
             requirement: String(r.requirement || ''), relatedMaterials: String(r.relatedMaterials || ''),
             reference: String(r.reference || ''), analysis: String(r.analysis || ''),
-            groupMaterial: String(r.groupMaterial || ''),
-            groupMaterialNo: r.material_mid ? Number(String(r.material_mid).split(':').pop()) || 0 : 0,
-        };
-    });
-    // kg-UI-20：卷内模块分段（题号区间）→ 每题 moduleSegment
-    let segments = [];
-    try {
-        const relPath = String(meta.relPath || '');
-        if (repoRoot && relPath) {
-            const abs = join(repoRoot, 'gwy-zhenti', relPath);
-            segments = parseOverviewModules(readFileSync(abs, 'utf8'));
-        }
+            groupMaterial: String(r.groupMaterial || ''), groupMaterialNo: 0, moduleSegment: '',
+        }));
     }
-    catch {
-        segments = [];
-    }
-    if (segments.length) {
-        for (const q of questions)
-            q.moduleSegment = segmentOfNo(segments, q.no);
-    }
-    else {
-        for (const q of questions)
-            q.moduleSegment = '';
-    }
+
     return {
-        id: paperId, exam: String(meta.exam || ''), region: String(meta.region || ''),
+        id: paperId, exam: String(meta.exam || ''), region: String(meta.region || ''), province: String(meta.province || ''),
         year: meta.year == null ? null : Number(meta.year), subject: String(meta.subject || ''),
         paperType: String(meta.paperType || ''), nature: String(meta.nature || ''), source: String(meta.source || ''),
         verified: !!meta.verified, questionCount: questions.length || Number(meta.questionCount || 0),

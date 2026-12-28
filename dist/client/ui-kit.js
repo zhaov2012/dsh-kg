@@ -1,4 +1,5 @@
 /**
+import { QwLightbox } from './question/question-lightbox.js';
  * client/ui-kit.ts — 无状态小组件与共享样式常量（cycle-13 T-025 从 client.ts 拆出）
  *
  * 内容：entries 守卫 · Stat/Bar/Card/RichText/Sparkline 纯组件 · KV_* 与 G_* 样式常量 ·
@@ -154,6 +155,8 @@ export function Card({ title, children }) {
         children));
 }
 export function RichText({ text: rawText, fontSize, maxHeight }) {
+    const [zoom, setZoom] = React.useState(null);
+    const toImgUrl = (u) => /^kgimg:\/\//.test(u) ? MOUNT_PATH + '/api/kg-img?p=' + encodeURIComponent(u.replace(/^kgimg:\/\//, '')) : u;
     const src = String(rawText || '');
     // cycle-21（issue #1）：xingcezhenti 题图占位 `【图:kgimg://90-图片/题目图/x.png】`
     // 先改写为 markdown 形式（与既有 ![]() 渲染共用一条链路）——URL 指向 /api/kg-img?p=。
@@ -171,24 +174,18 @@ export function RichText({ text: rawText, fontSize, maxHeight }) {
     if (last < withImgs.length)
         parts.push({ t: 'text', k: 't' + (n++), v: withImgs.slice(last) });
     const mh = maxHeight;
-    return (React.createElement("div", { style: { fontSize: fontSize || 12.5, lineHeight: 1.85, maxHeight: mh || 'none', overflowY: mh ? 'auto' : 'visible' } }, parts.map(pt => pt.t === 'img'
-        ? React.createElement("img", { key: pt.k, src: /^kgimg:\/\//.test(pt.src) ? MOUNT_PATH + '/api/kg-img?p=' + encodeURIComponent(pt.src.replace(/^kgimg:\/\//, '')) : pt.src, alt: pt.alt || '题目配图', loading: "lazy", 
-            /* cycle-25：QwZoomHost 内时点击弹全屏 Lightbox（React legacy context 稳定字段 _currentValue）。
-               双源读取：QwZoomCtx（question-kit Provider 实际写入源）优先，KgZoomCtx 兜底（未来切换消费面）；
-               都未挂 Provider 时为 null → 纯静态，零破坏。其余样式/逻辑不变。 */
-            onClick: (e) => {
-                e.stopPropagation();
-                const openZoom = (typeof QwZoomCtx !== 'undefined' && QwZoomCtx && QwZoomCtx._currentValue)
-                    || KgZoomCtx._currentValue;
-                if (typeof openZoom === 'function')
-                    openZoom(pt.src, pt.alt);
-            }, style: { maxWidth: '100%', maxHeight: 320, display: 'block', margin: '10px 0', borderRadius: 8, border: '1px solid rgba(148,163,184,.25)', cursor: typeof KgZoomCtx._currentValue === 'function' || (typeof QwZoomCtx !== 'undefined' && typeof QwZoomCtx?._currentValue === 'function') ? 'zoom-in' : undefined }, onError: (e) => { if (e && e.target) {
+    return (React.createElement(React.Fragment, null,
+        React.createElement("div", { style: { fontSize: fontSize || 12.5, lineHeight: 1.85, maxHeight: mh || 'none', overflowY: mh ? 'auto' : 'visible' } }, parts.map(pt => pt.t === 'img'
+        ? React.createElement("img", { key: pt.k, src: toImgUrl(pt.src), alt: pt.alt || '题目配图', loading: "lazy",
+            onClick: (e) => { e.stopPropagation(); setZoom({ url: toImgUrl(pt.src), alt: pt.alt }); }, title: '点击放大查看',
+            style: { maxWidth: '100%', maxHeight: 320, display: 'block', margin: '10px 0', borderRadius: 8, border: '1px solid rgba(148,163,184,.25)', cursor: 'zoom-in' }, onError: (e) => { if (e && e.target) {
                 e.target.style.display = 'none';
-                // G3 降级提示：配图确实找不到时不再静默消失，给出可见提示
-                if (e.target.parentNode && !e.target.parentNode.querySelector('.kg-img-fallback')) { const hint = document.createElement('span'); hint.className = 'kg-img-fallback'; hint.style.cssText = 'display:inline-block;margin:6px 0;padding:6px 10px;border-radius:8px;background:rgba(245,158,11,.1);border:1px dashed rgba(245,158,11,.45);color:#b45309;font-size:11.5px'; hint.textContent = '⚠ 配图加载失败，可点图放大或到真题卷查看原卷'; e.target.parentNode.appendChild(hint); }
+                if (e.target.parentNode && !e.target.parentNode.querySelector('.kg-img-fallback')) { const hint = document.createElement('span'); hint.className = 'kg-img-fallback'; hint.style.cssText = 'display:inline-block;margin:6px 0;padding:6px 10px;border-radius:8px;background:rgba(245,158,11,.1);border:1px dashed rgba(245,158,11,.45);color:#b45309;font-size:11.5px'; hint.textContent = '⚠ 配图加载失败，可到真题卷查看原卷'; e.target.parentNode.appendChild(hint); }
             } } })
-        : React.createElement("span", { key: pt.k, style: { whiteSpace: 'pre-wrap' } }, pt.v))));
+        : React.createElement("span", { key: pt.k, style: { whiteSpace: 'pre-wrap' } }, pt.v))),
+        zoom ? React.createElement(QwLightbox, { src: zoom.url, alt: zoom.alt, onClose: () => setZoom(null) }) : null));
 }
+
 /** 图谱区通用样式（纯对象，无 hook） */
 export const G_BTN = { border: '1px solid rgba(148,163,184,.35)', background: 'transparent', color: 'var(--text-muted,#64748b)', borderRadius: 8, padding: '3px 9px', fontSize: 11, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' };
 export const G_BTN_ON = { background: 'rgba(99,102,241,.12)', borderColor: 'rgba(99,102,241,.5)', color: '#4f46e5', fontWeight: 700 };

@@ -21,7 +21,7 @@ export const pageRank = kernelPageRank;
  */
 // ── 能力清单（与 index.js / client.js / ui 实际注册保持同步）──
 export const CAPABILITIES = {
-    plugin: { id: 'kg', name: 'dsh-kg', version: '1.0.12', mode: 'offline-first' },
+    plugin: { id: 'kg', name: 'dsh-kg', version: '1.0.13', mode: 'offline-first' },
     // 宿主 UI 双入口（client 半注册；图谱与可观测面板消费此声明）
     entries: [
         { id: 'panel', kind: 'left-immersive', slots: ['sidebar.panellist', 'main'], desc: '左栏图标 + 中央全屏原生面板（同源路由渲染）' },
@@ -50,7 +50,7 @@ export const CAPABILITIES = {
         { path: '/api/questions', label: '抽题(含SRS)', consumers: ['ui:practice', 'ui:wrongbook'] },
         { path: '/api/check', label: '判分+错题收集', consumers: ['ui:practice', 'ui:wrongbook'] },
         { path: '/api/wrong', label: '错题清单', consumers: ['ui:wrongbook'] },
-        { path: '/api/wrong/remove', label: '错题移除', consumers: ['ui:wrongbook'] },
+        { path: '/api/wrong/remove', label: '错题移除', consumers: [] },
         { path: '/api/stats', label: '学习统计', consumers: ['ui:dashboard', 'ui:wrongbook'] },
         // cycle-13 省份维度：/api/papers 新增 province 查询参数（省考卷=省级目录名、国考卷=「全国」）；
         // 响应透出 provinces facet（[{name,total,minYear,maxYear,subjects}]，码点升序）——端点路径不变，避免口径漂移
@@ -79,7 +79,7 @@ export const CAPABILITIES = {
         { path: '/api/data-location', label: '数据位置白盒', consumers: ['ui:repos', 'ui:observability'] },
         { path: '/api/tuxing/cats', label: '图形推理规律分类', consumers: ['ui:tuxing'] },
         { path: '/api/tuxing/list', label: '图形推理抽题', consumers: ['ui:tuxing'] },
-        { path: '/api/tuxing/q', label: '图形推理单题详情', consumers: ['ui:tuxing'] },
+        { path: '/api/tuxing/q', label: '图形推理单题详情', consumers: [] },
         { path: '/api/tuxing-img', label: '图形推理配图', consumers: ['ui:tuxing'] },
         { path: '/api/plan', label: '学习计划', consumers: ['ui:plan'] },
         // cycle-30（T-027 清偿）：学习计划智能排程——按「剩余天数 + 模块正确率 + 错题积压」
@@ -89,8 +89,8 @@ export const CAPABILITIES = {
         { path: '/api/plan/cycle/rebuild', label: '重建每周计划', consumers: ['ui:plan'] },
         { path: '/api/search', label: '知识检索', consumers: ['ui:search', 'tool:kaogong_ai_tutor'] },
         // cycle-60 统一检索层：provider 注册表单一入口（统一信封，旧五端点零删改）+ 白盒
-        { path: '/api/search/unified', label: '统一检索(provider注册表)', consumers: ['ui:search'], desc: '?provider=pool|huasheng13|docs|kadian|history&q=&limit= → {query,results,total,took?,confidence?}；旧端点保留兼容' },
-        { path: '/api/search/providers', label: '检索provider白盒', consumers: ['ui:observability'], desc: '运行时 provider id 清单（与 manifest 检索端点声明对账）' },
+        { path: '/api/search/unified', label: '统一检索(provider注册表)', consumers: [], desc: '?provider=pool|huasheng13|docs|kadian|history&q=&limit= → {query,results,total,took?,confidence?}；旧端点保留兼容' },
+        { path: '/api/search/providers', label: '检索provider白盒', consumers: [], desc: '运行时 provider id 清单（与 manifest 检索端点声明对账）' },
         // 阶段 4（issue #4 图片搜题）：上传题目图片 → 宿主 LLM 结构化抽取 → 统一检索匹配原题
         // 阶段 4（issue #4 图片搜题）：能力并入「统一题库 → 跨源统一检索」区（用户 2026-11-28 反馈，不设独立视图）
         { method: 'GET', path: '/api/img-search/models', label: '图像搜题·provider清单', consumers: ['ui:pool'], desc: '?method=POST {provider} → 模型清单；返回宿主已注册 provider（无模型则诚实降级）' },
@@ -120,7 +120,7 @@ export const CAPABILITIES = {
         // （数据根/huasheng13，20 references + 5 examples ≈ 336KB，上游 huasheng13-skill）。
         // 未安装时这组端点必须返回 degraded=true + 明确引导，绝不崩、也绝不假装有内容。
         { path: '/api/huasheng13/catalog', label: '方法论目录树', consumers: ['ui:huasheng13', 'ui:topics', 'tool:kaogong_ai_tutor'] },
-        { path: '/api/huasheng13/doc', label: '单篇方法论全文', consumers: ['ui:huasheng13', 'tool:kaogong_ai_tutor', 'tool:kaogong_ai_shenlun'] },
+        { path: '/api/huasheng13/doc', label: '单篇方法论全文', consumers: ['ui:huasheng13', 'ui:search', 'tool:kaogong_ai_tutor', 'tool:kaogong_ai_shenlun'] },
         { path: '/api/huasheng13/search', label: '方法论全文检索(BM25)', consumers: ['ui:huasheng13', 'ui:search', 'tool:kaogong_ai_tutor'] },
         { path: '/api/huasheng13/coverage', label: '六模块×体系覆盖矩阵', consumers: ['ui:huasheng13', 'ui:observability'] },
         { path: '/api/huasheng13/practice', label: '方法论配套练习抽取', consumers: ['ui:huasheng13'] },
@@ -139,14 +139,14 @@ export const CAPABILITIES = {
         { method: 'GET', path: '/api/pool/questions', label: '统一池多源分层抽题', consumers: ['ui:pool', 'ui:practice'], desc: '?module&kadian&source&count → 弱点加权×多出处加成 + 带图确定性配额；返回单题聚合(sources[])' },
         // cycle-58：知识检索页接入统一池检索（三源统一入口）——consumers 补 ui:search
         { method: 'GET', path: '/api/pool/search', label: '统一池跨源检索(去重聚合)', consumers: ['ui:pool', 'ui:search'], desc: '?q&limit → FTS5 trigram 命中 + 跨源去重聚合 + 源多样性轮转(rotation/sources)' },
-        { method: 'GET', path: '/api/pool/question', label: '统一池单题聚合视图', consumers: ['ui:pool'], desc: '?id=<canonical_id> → 一题+N 出处+关系邻居+五维 dims' },
+        { method: 'GET', path: '/api/pool/question', label: '统一池单题聚合视图', consumers: ['ui:pool', 'ui:practice', 'ui:search'], desc: '?id=<canonical_id> → 一题+N 出处+关系邻居+五维 dims' },
         // cycle-62 收敛：原 /api/naoku/* 的 3 个「池没有等价能力」的语义下沉至此
         { method: 'GET', path: '/api/pool/kadians', label: '统一池考点清单/检索', consumers: ['ui:papers', 'ui:pool'], desc: '?q=<关键词>&limit → 有 q=按词检索（{kadian,category,module,count}）；无 q=分类清单（k 与 kadian 双写兼容旧形状）' },
         { method: 'GET', path: '/api/pool/by-kadian', label: '统一池按考点反查题目', consumers: ['ui:practice', 'ui:topics'], desc: '?kadian=<考点>&count → 按考点抽题（支持模糊匹配；原 /api/naoku/practice 语义）' },
         { method: 'GET', path: '/api/pool/papers-by-kadian', label: '统一池考点→试卷反查', consumers: ['ui:papers', 'ui:topics'], desc: '?category=<考点分类>&limit → {papers[{paper,region,year,count}]}（原 /api/naoku/papers 语义）' },
         { method: 'GET', path: '/api/pool/analysis-versions', label: '解析多版本查询', consumers: ['ui:pool', 'tool:kaogong_launch'], desc: '研究 21 纪律③：?id=<canonical_id> → {versions[{sourceId,localKey,localKeys[],analysis,answer,at}], count, rawCount}——跨源不同来源的解析各存一行可查（展示层按 source+analysis 聚合，localKeys 汇总全部卷出处）' },
-        { method: 'GET', path: '/api/pool/relations', label: '统一池关系查询', consumers: ['ui:pool'], desc: '?rel_type&limit → 按关系类型分页' },
-        { method: 'GET', path: '/api/pool/graph', label: '统一池关系子图', consumers: ['ui:pool'], desc: '?node&depth&rel_type → BFS 邻域子图(节点+边)' },
+        { method: 'GET', path: '/api/pool/relations', label: '统一池关系查询', consumers: [], desc: '?rel_type&limit → 按关系类型分页' },
+        { method: 'GET', path: '/api/pool/graph', label: '统一池关系子图', consumers: [], desc: '?node&depth&rel_type → BFS 邻域子图(节点+边)' },
         { method: 'POST', path: '/api/pool/rebuild', label: '统一池重建(异步作业)', consumers: ['ui:pool'], desc: '?mode=full|incremental&async=false → 作业化重建(默认异步返 jobId)' },
         { method: 'GET', path: '/api/pool/rebuild/status', label: '统一池重建作业轮询', consumers: ['ui:pool'], desc: '?jobId= → {state,elapsedMs,result}；无参返回 running+history' },
         { method: 'POST', path: '/api/pool/review', label: '统一池人工校验', consumers: ['ui:pool'], desc: '写入 official→verified 答案校验（review 表）' },

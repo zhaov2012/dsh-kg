@@ -25,6 +25,8 @@ export function useApiData(fetcher, path, deps, opt) {
     const [err, setErr] = React.useState('');
     React.useEffect(() => {
         if (!path) {
+            setData(null);
+            setErr('');
             setLoading(false);
             return;
         }
@@ -47,10 +49,8 @@ export function useApiData(fetcher, path, deps, opt) {
             }
             catch (e) {
                 if (!cancelled) {
-                    if (opt?.fallbackNull)
-                        setData(null);
-                    else
-                        setErr(String((e && e.message) || e));
+                    setData(null);
+                    setErr(opt?.fallbackNull ? '' : String((e && e.message) || e));
                 }
             }
             finally {
@@ -59,10 +59,6 @@ export function useApiData(fetcher, path, deps, opt) {
             }
         })();
         return () => { cancelled = true; };
-    }, [path, ...deps]);
+    }, [path, ...(Array.isArray(deps) ? deps : [])]);
     return { data, loading, err, setErr };
 }
-/**
- * 多端点并行取数 hook（Promise.all 形态——plan-view 双源先例）。
- * 每个条目可独立声明 fallbackNull（弱依赖端点失败不阻塞页面）。
- */

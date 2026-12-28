@@ -41,6 +41,8 @@ export function isDeclaredEndpoint(path, declaredSet) {
 }
 /** 记录一次请求（计数 + 延迟样本 + 时间戳窗口） */
 export function recordRequest(telemetry, path, ms, isError, declared) {
+    if (!String(path || '').startsWith('/api/'))
+        return;
     const key = declared === false ? UNMATCHED_BUCKET : path;
     const t = (telemetry.endpoints[key] = telemetry.endpoints[key] || { count: 0, errors: 0, lat: [] });
     t.count++;

@@ -143,7 +143,7 @@ export function buildTopicsFromPool() {
  * 语义是「写过就不推」而不是「写对才不推」——否则同一道申论题会被无限重复推。
  * 去重后不足 limit 是可接受的（宁可少推，也不要推重复）。
  */
-export function poolEssayList(wantType, limit, doneIds) {
+export function poolEssayList(wantType, limit, doneIds, offset = 0) {
     const db = poolDb();
     if (!db)
         return { total: 0, questions: [], type: wantType || 'all' };
@@ -152,17 +152,22 @@ export function poolEssayList(wantType, limit, doneIds) {
     let rows = [];
     try {
         // v1.0.6：补 q.canonical_id —— 去重与写流水都靠它（选题卡片也一并透出）
+        // 走 question_source 卷内出处表：question.paper_id/q_no 属于 owner 卷，跨卷合并题会整批漏掉
         rows = db.prepare(`SELECT p.paper_id, p.exam, p.year, p.paper_type paperType,
-        q.canonical_id canonicalId, q.q_no no, q.stem, q.score,
+        q.canonical_id canonicalId, qs.seq no, q.stem, q.score,
         q.requirement, q.related_materials relatedMaterials, q.reference
-       FROM question q JOIN paper p ON p.paper_id = q.paper_id
-       WHERE p.subject = '申论' ORDER BY p.year DESC, q.q_no LIMIT ?`).all(limit * 8);
+       FROM question_source qs
+       JOIN paper p ON p.paper_id = qs.paper
+       JOIN question q ON q.canonical_id = qs.canonical_id
+       WHERE qs.source_id = 'gwy-zhenti' AND p.subject = '申论' ORDER BY p.year DESC, qs.seq LIMIT ?`).all(Math.min(3000, Math.max(200, (limit + (Number(offset) || 0)) * 10)));
     }
     catch {
         rows = [];
     }
     const out = [];
     let skipped = 0;
+    let skippedOffset = 0;
+    const wantOff = Math.max(0, Number(offset) || 0);
     for (const r of rows) {
         if (out.length >= limit)
             break;
@@ -171,6 +176,10 @@ export function poolEssayList(wantType, limit, doneIds) {
         const cid = String(r.canonicalId || '');
         if (skip && cid && skip.has(cid)) {
             skipped++;
+            continue;
+        }
+        if (skippedOffset < wantOff) {
+            skippedOffset++;
             continue;
         }
         out.push({

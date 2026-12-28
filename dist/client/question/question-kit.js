@@ -48,7 +48,7 @@ export function QwNumberBadge({ no, score, flagged, onToggleFlag }) {
             : null));
 }
 export function QwSourceMeta({ q, hideInBrowse }) {
-    if (hideInBrowse && !q.source)
+    if (hideInBrowse && !q.source && !(Array.isArray(q.sources) && q.sources.length))
         return null;
     if (!q.source && !q.exam && !q.paperFile && !(Array.isArray(q.sources) && q.sources.length))
         return null;
@@ -154,9 +154,8 @@ export function QwAnswerDims({ q, revealed, answerOf, hideBeforeAnswer }) {
      *   · answer：真题卷 parseQuestion 形态（部分卷直出 answer）+ 旧错题快照
      * 判据同源：hasPlain 与答案行渲染都用同一个 answerText，避免「答案在但守卫说没有」。
      */
-    const answerText = (typeof q.correctAnswer === 'string' && q.correctAnswer)
-        || (typeof q.answer === 'string' && q.answer)
-        || '';
+    const normAns = (v) => Array.isArray(v) ? v.map(x => String(x || '').trim()).filter(Boolean).join('、') : (typeof v === 'string' ? v : '');
+    const answerText = normAns(q.correctAnswer) || normAns(q.answer);
     const hasPlain = !!q.analysis || !!q.reference || !!answerText;
     if (!revealed && !hasDims && !hasPlain)
         return null;
@@ -196,10 +195,7 @@ export function QwExamNavigator({ questions, answers, flags, current, onJump }) 
      * 位置号是答题卡唯一自洽的口径：第 i 格 = 第 i+1 题，与「当前题 current」
      * 和题目卡头的编号同源。答案/标记的状态键也随之收敛到位置号（DOM 内一致）。
      */
-    const noOf = (q, i) => {
-        const n = Number(q && (q.no != null ? q.no : q.number));
-        return Number.isFinite(n) && n > 0 ? n : i + 1;
-    };
+    const noOf = (_, i) => i + 1;
     const answeredCount = questions.filter((q, i) => answers[noOf(q, i)] != null).length;
     const total = questions.length;
     const pct = total ? Math.round(answeredCount / total * 100) : 0;

@@ -153,6 +153,7 @@ function rebuildDomains() {
     if (changed) {
         resetPaperIndex();
         resetPoolDb();
+        initPoolDb(DATA_DIR).catch(() => { });
         // cycle-61 v9：数据门状态（单飞/冷却）随换根清空——否则旧根的「源不可用」冷却会阻塞新根摄入
         resetGateState(); // cycle-60 统一缓存失效：graph 走 kgCache 域；tuxing 旧全局缓存纳入失效链（补 cycle-16 ⑬ 缺口）
         // v9：换根 = 全部内容型缓存的前提都变了（root 进键，但快照/派生域仍需显式清）
@@ -532,19 +533,12 @@ import { graphQuery as graphQueryImpl } from './graphQuery.js';
 function graphQuery(path, params, wsRaw) {
     return graphQueryImpl(path, params, wsRaw, graphSnapshot);
 }
-// ══ UI 装配（index.html + app.css 服务端内联，保持单响应零依赖）══
-let uiCache = { ts: 0, html: null };
-function renderUI() {
-    const now = Date.now();
-    if (uiCache.html && now - uiCache.ts < 3000)
-        return uiCache.html;
-    const html = safeReadFile(join(PKG_ROOT, 'src', 'ui', 'index.html'), 900000);
-    const css = safeReadFile(join(PKG_ROOT, 'src', 'ui', 'app.css'), 900000);
-    if (!html)
-        return null;
-    const out = html.replace('/*__APP_CSS__*/', css || '');
-    uiCache = { ts: now, html: out };
-    return out;
+// ══ Standalone landing page (legacy src/ui HTML shell was removed; native UI runs inside DSH) ══
+function renderUI(mountPath = '/dsh-kg') {
+    const guiUrl = (process.env.DSH_WEB_URL || '').trim();
+    const link = guiUrl ? '<p><a href="' + guiUrl.replace(/"/g, '&quot;') + '" style="color:#6366f1">打开 DSH 宿主界面（考公学习原生面板）</a></p>' : '<p>请在 DSH 宿主界面打开「考公学习」原生面板；本端口仅提供插件 API 与静态资源。</p>';
+    const html = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>dsh-kg</title></head><body style="font-family:system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 16px;line-height:1.7"><h2>dsh-kg 服务运行中</h2>' + link + '<p><a href="' + mountPath + '/api/status" style="color:#6366f1">查看插件运行状态（JSON）</a></p></body></html>';
+    return html;
 }
 // ══ 核心路由（域链：显式顺序 + 逐域 await）══
 /**
@@ -1047,7 +1041,7 @@ export function attachWebRoute(webServer, mountPath = '/dsh-kg', options = {}) {
             return;
         }
         if (rel === '/' || rel === '/index.html') {
-            const ui = renderUI();
+            const ui = renderUI(mountPath);
             return ui ? finish(200, 'text/html; charset=utf-8', ui) : finish(404, 'text/plain; charset=utf-8', 'UI not found');
         }
         if (rel.startsWith('/api/')) {
@@ -1142,7 +1136,7 @@ function buildHttpServer(port) {
                 return;
             }
             if (path === '/' || path === '/index.html') {
-                const ui = renderUI();
+                const ui = renderUI('/');
                 return ui ? finish(200, 'text/html; charset=utf-8', ui) : finish(404, 'text/plain; charset=utf-8', 'UI not found');
             }
             if (path.startsWith('/api/')) {

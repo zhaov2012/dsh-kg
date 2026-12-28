@@ -432,13 +432,29 @@ export function NativePlanView({ api, onGo }) {
         }))));
 }
 
-export function NativeSearchView({ api }) {
+export function NativeSearchView({ api, onGo }) {
     const [q, setQ] = React.useState('');
     // React 经 combo 为 any 形态，泛型调用会触发 TS2347——用类型断言代替 useState<T>
     const [source, setSource] = React.useState('md');
     const [results, setResults] = React.useState(null);
     const [busy, setBusy] = React.useState(false);
     const [err, setErr] = React.useState('');
+    const [openKey, setOpenKey] = React.useState('');
+    const [detailMap, setDetailMap] = React.useState({});
+    const toggleResult = React.useCallback(async (k, r) => {
+        if (openKey === k) { setOpenKey(''); return; }
+        setOpenKey(k);
+        if (!r || !r.refId || (r.kind !== 'pool' && r.kind !== 'hs13')) return;
+        if (detailMap[k]) return;
+        setDetailMap((m) => ({ ...m, [k]: { loading: true } }));
+        try {
+            const d = r.kind === 'pool'
+                ? await api('/pool/question?id=' + encodeURIComponent(r.refId))
+                : await api('/huasheng13/doc?file=' + encodeURIComponent(r.refId));
+            if (d && d.error) setDetailMap((m) => ({ ...m, [k]: { error: String(d.error) } }));
+            else setDetailMap((m) => ({ ...m, [k]: { kind: r.kind, data: d || {} } }));
+        } catch (e) { setDetailMap((m) => ({ ...m, [k]: { error: String((e && e.message) || e) } })); }
+    }, [api, openKey, detailMap]);
     const run = React.useCallback(async (kw) => {
         const k = String(kw || '').trim();
         if (!k)
@@ -451,6 +467,7 @@ export function NativeSearchView({ api }) {
                 //（此前仅 /api/search 三库全文，方法论语料检索页查不到 → 声明漂移）。
                 const r = await api('/huasheng13/search?q=' + encodeURIComponent(k) + '&limit=15');
                 const rows = Array.isArray(r.results) ? r.results.map((x) => ({
+                    kind: 'hs13', refId: x.file || '', title: x.title || '',
                     file: x.file || x.moduleId || '方法论语料',
                     snippet: Array.isArray(x.snippets) && x.snippets.length ? x.snippets.join('\n---\n') : String(x.highlight || x.title || ''),
                 })) : [];
@@ -461,6 +478,7 @@ export function NativeSearchView({ api }) {
                 // 知识检索页成为「三源统一入口」，落地 manifest ui:search 消费 /api/pool/search。
                 const r = await api('/pool/search?q=' + encodeURIComponent(k) + '&limit=20');
                 const rows = Array.isArray(r.results) ? r.results.map((x) => ({
+                    kind: 'pool', refId: x.canonicalId || x.qid || '',
                     file: [x.module, x.kadian].filter(Boolean).join(' · ') || '统一题库',
                     snippet: String(x.stem || '').slice(0, 300) + (Array.isArray(x.sources) && x.sources.length ? '\n〔出处 ' + x.sources.length + ' 处〕' : ''),
                 })) : [];
@@ -468,7 +486,7 @@ export function NativeSearchView({ api }) {
             }
             else {
                 const r = await api('/search?q=' + encodeURIComponent(k));
-                setResults(Array.isArray(r.results) ? r.results : []);
+                setResults((Array.isArray(r.results) ? r.results : []).map((x) => Object.assign({ kind: 'md', refId: x.file || '' }, x)));
             }
         }
         catch (e) {
@@ -496,10 +514,35 @@ export function NativeSearchView({ api }) {
         busy ? React.createElement(KgLoad, { label: "\u5168\u6587\u626B\u63CF\u4E2D\u2026" }) : null,
         !busy && err ? React.createElement(KgErr, { msg: err, label: "\u68C0\u7D22\u5931\u8D25" }) : null,
         !busy && results !== null && !err ? (results.length
-            ? React.createElement("div", null, results.map((r, i) => (React.createElement("div", { key: String(i) },
-                React.createElement(Card, null,
-                    React.createElement("div", { style: { fontSize: 11, color: '#6366f1', marginBottom: 6, fontWeight: 600 } }, r.file),
-                    React.createElement("div", { style: { fontSize: 12.5, lineHeight: 1.75, whiteSpace: 'pre-wrap', color: 'var(--text-secondary,#334155)' } }, r.snippet))))))
+            ? React.createElement("div", null, results.map((r, i) => {
+                const k = 'sr:' + source + ':' + (r.refId || i);
+                const isOpen = openKey === k;
+                const detail = detailMap[k];
+                let body = null;
+                if (isOpen && detail) {
+                    if (detail.loading) body = React.createElement(KgLoad, { label: "加载详情…" });
+                    else if (detail.error) body = React.createElement("div", { style: { fontSize: 12, color: "#dc2626", marginTop: 8 } }, detail.error);
+                    else if (detail.kind === "pool" && detail.data) {
+                        const opts = kgOptionsOf(detail.data.options);
+                        body = React.createElement("div", { style: { marginTop: 10, paddingTop: 10, borderTop: "1px solid rgba(148,163,184,.25)" } },
+                            React.createElement(RichText, { text: detail.data.stem || r.snippet }),
+                            Object.keys(opts).length ? React.createElement("div", { style: { margin: "8px 0", fontSize: 12.5, lineHeight: 1.8 } }, Object.entries(opts).map(([L, txt]) => React.createElement("div", { key: L }, L + ". " + txt))) : null,
+                            (detail.data.correctAnswer || detail.data.answer) ? React.createElement("div", { style: { fontSize: 12.5, fontWeight: 700, color: "#059669", marginBottom: 6 } }, "答案：" + (detail.data.correctAnswer || detail.data.answer)) : null,
+                            detail.data.analysis ? React.createElement(RichText, { text: detail.data.analysis, maxHeight: 260 }) : null);
+                    }
+                    else if (detail.kind === "hs13" && detail.data) {
+                        body = React.createElement("div", { style: { marginTop: 10, maxHeight: 420, overflowY: "auto", borderTop: "1px solid rgba(148,163,184,.25)", paddingTop: 8 } },
+                            React.createElement(RichText, { text: detail.data.markdown || "" }));
+                    }
+                }
+                return React.createElement("div", { key: k },
+                    React.createElement(Card, null,
+                        React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "center", marginBottom: 6 } },
+                            React.createElement("div", { style: { fontSize: 11, color: "#6366f1", fontWeight: 600, flex: 1, cursor: r.refId ? "pointer" : "default" }, onClick: () => toggleResult(k, r) }, (isOpen ? "▾ " : "▸ ") + r.file + (r.title ? " · " + r.title : "")),
+                            r.kind === "pool" && r.refId && onGo ? React.createElement("button", { style: KV_BTN, onClick: () => onGo("practice", { questionId: r.refId }) }, "✏️ 练这道题") : null),
+                        React.createElement("div", { style: { fontSize: 12.5, lineHeight: 1.75, whiteSpace: "pre-wrap", color: "var(--text-secondary,#334155)" } }, r.snippet),
+                        body));
+            }))
             : React.createElement(KgEmpty, { text: '「' + q + '」无命中 —— 换个关键词试试（' + (source === 'md' ? '仅匹配 md/txt 文件内容' : source === 'hs13' ? '检索方法论语料，未安装时请先到题库管理下载' : '统一池未就绪时先到题库管理重建') + '）', pad: 30 })) : null,
         !busy && results === null && !err ? React.createElement(KgEmpty, { text: "\u8F93\u5165\u5173\u952E\u8BCD\u540E\u56DE\u8F66\u6216\u70B9\u300C\u68C0\u7D22\u300D", pad: 30 }) : null));
 }
@@ -507,6 +550,22 @@ export function NativeMethodView({ api, initialTopic, onGo }) {
     const [topics, setTopics] = React.useState(null);
     const [cur, setCur] = React.useState(null);
     const [err, setErr] = React.useState('');
+    const [openKey, setOpenKey] = React.useState('');
+    const [detailMap, setDetailMap] = React.useState({});
+    const toggleResult = React.useCallback(async (k, r) => {
+        if (openKey === k) { setOpenKey(''); return; }
+        setOpenKey(k);
+        if (!r || !r.refId || (r.kind !== 'pool' && r.kind !== 'hs13')) return;
+        if (detailMap[k]) return;
+        setDetailMap((m) => ({ ...m, [k]: { loading: true } }));
+        try {
+            const d = r.kind === 'pool'
+                ? await api('/pool/question?id=' + encodeURIComponent(r.refId))
+                : await api('/huasheng13/doc?file=' + encodeURIComponent(r.refId));
+            if (d && d.error) setDetailMap((m) => ({ ...m, [k]: { error: String(d.error) } }));
+            else setDetailMap((m) => ({ ...m, [k]: { kind: r.kind, data: d || {} } }));
+        } catch (e) { setDetailMap((m) => ({ ...m, [k]: { error: String((e && e.message) || e) } })); }
+    }, [api, openKey, detailMap]);
     const [loading, setLoading] = React.useState(true);
     React.useEffect(() => {
         let cancelled = false;

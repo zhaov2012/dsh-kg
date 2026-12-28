@@ -41,9 +41,16 @@ const PAPER_REPO = 'gwy-zhenti';
 function servePaperImage(repoRoot, paperId, relPath, res) {
     const root = resolve(repoRoot, PAPER_REPO);
     const paperDir = resolve(root, dirname(paperId));
-    const target = resolve(paperDir, relPath);
     const rootPrefix = root + sep;
-    if (!(target === root || target.startsWith(rootPrefix))) {
+    const inRoot = (p) => p === root || p.startsWith(rootPrefix);
+    let target = resolve(paperDir, relPath);
+    if (!existsSync(target) && /^(?:\.\.[\\/])+/.test(relPath)) {
+        // 源 md 中 ../../../图片/... 实际相对 gwy-zhenti 仓库根（剥掉前导 ../ 后重定位）
+        const alt = resolve(root, relPath.replace(/^(?:\.\.[\\/])+/, ''));
+        if (inRoot(alt) && existsSync(alt))
+            target = alt;
+    }
+    if (!inRoot(target)) {
         res.writeHead(403);
         res.end('forbidden');
         return;
@@ -92,12 +99,27 @@ function servePaperImage(repoRoot, paperId, relPath, res) {
 function rewriteImages(text, paperId, mountPath) {
     if (!text)
         return text;
-    return text.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, src) => {
-        if (/^https?:\/\//i.test(src))
-            return full;
-        const encoded = encodeURIComponent(src);
-        return `![${alt}](${mountPath}/api/paper-img?id=${encodeURIComponent(paperId)}&p=${encoded})`;
-    });
+    const toUrl = (alt, src) => {
+        if (/^https?:\/\//i.test(src) || src.startsWith(mountPath + '/'))
+            return src.startsWith('![') ? src : `![${alt}](${src})`;
+        return `![${alt}](${mountPath}/api/paper-img?id=${encodeURIComponent(paperId)}&p=${encodeURIComponent(src)})`;
+    };
+    return String(text)
+        .replace(/<img\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>/gi, (_f, src) => /^https?:\/\//i.test(src) ? _f : toUrl('', src))
+        .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (full, alt, src) => {
+            if (/^https?:\/\//i.test(src) || src.startsWith(mountPath + '/'))
+                return full;
+            return toUrl(alt, src);
+        });
+}
+/** 选项里的配图（如图形推理/图片选项）同样改写为可访问 URL */
+function rewriteOptionImages(options, paperId, mountPath) {
+    if (!options || typeof options !== 'object')
+        return options || {};
+    const out = {};
+    for (const [k, v] of Object.entries(options))
+        out[k] = typeof v === 'string' ? rewriteImages(v, paperId, mountPath) : v;
+    return out;
 }
 /**
  * v9：唯一读路径 = 统一池。
@@ -194,6 +216,7 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
                 m.text = rewriteImages(m.text, id, mountPath);
             for (const q of paper.questions || []) {
                 q.stem = rewriteImages(q.stem, id, mountPath);
+                q.options = rewriteOptionImages(q.options, id, mountPath);
                 q.reference = rewriteImages(q.reference, id, mountPath);
                 // cycle-26 D-1：行测题组共享材料（资料分析 `## 材料 N` 形态）同样改写图片引用
                 if (q.groupMaterial)
@@ -216,16 +239,17 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
         if (path === '/api/essay/list' && method === 'GET') {
             const wantType = params.get('type') || '';
             const limit = Math.min(60, parseInt(params.get('limit') || '20'));
+            const offset = Math.max(0, parseInt(params.get('offset') || '0') || 0);
             // v1.0.6 申论去重：写过的不再推（申论无对错，故 onlyCorrect=false）
             let doneEssay = new Set();
             try {
                 doneEssay = recentDoneIds(poolDb(), wsOf(wsRaw), 90, false);
             }
             catch { /* 去重不可用 → 不退重（旧行为），不阻断列表 */ }
-            let out = poolEssayList(wantType, limit, doneEssay);
+            let out = poolEssayList(wantType, limit, doneEssay, offset);
             if (!out.total) {
                 const g = await ensurePaper();
-                out = poolEssayList(wantType, limit, doneEssay);
+                out = poolEssayList(wantType, limit, doneEssay, offset);
                 if (!out.total)
                     return notReady(g, out);
             }
@@ -240,6 +264,8 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
                 if (paper.error)
                     return notReady(await ensurePaper(), paper);
                 question = (paper.questions || []).find((q) => q.no === +post.no);
+                if (!question)
+                    return { error: `该卷第 ${post.no} 题不存在（共 ${(paper.questions || []).length} 题）` };
             }
             if (!question)
                 return { error: '缺少题目（question 或 paperId+no）' };
@@ -341,7 +367,7 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
             }
             const qs = (paper.questions || []).map((q) => ({
                 no: q.no, stem: rewriteImages(q.stem, id, mountPath), score: q.score,
-                options: q.options || {},
+                options: rewriteOptionImages(q.options, id, mountPath),
                 // cycle-27：题型 + 题组材料随题下发——组材料不是答案（资料分析多题共享），
                 // 剥离它会让材料区消失（实测 130 题 0 题带材料）；answer/analysis 仍绝不下发
                 type: q.type || '',
@@ -408,7 +434,8 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
                 }
                 const bt = (byType[type] = byType[type] || { total: 0, correct: 0, answered: 0, score: 0 });
                 bt.total++;
-                bt.answered++;
+                if (mine)
+                    bt.answered++;
                 if (isCorrect) {
                     bt.correct++;
                     bt.score += q.score || 0;

@@ -241,6 +241,23 @@ export function makeSrsApi({ repoRoot, store, pool, dataCtx }) {
              * 库空（从未镜像/新用户）→ 退回 JSON（老数据不丢），并用 tier 标记来源。
              */
             const read = readWrongBook(wsKeyOf(wsRaw), p.wrongBook);
+            // Enrich wrong rows lacking options/analysis from the question pool (best-effort).
+            try {
+                const needIds = (read.list || []).filter((w) => !w.options || !w.analysis).map((w) => String(w.canonicalId || "")).filter(Boolean);
+                if (needIds.length && pool && typeof pool.detailBatch === "function") {
+                    const hydrated = new Map();
+                    for (const r of pool.detailBatch(needIds.slice(0, 300))) hydrated.set(String(r.canonicalId || r.id || ""), r);
+                    for (const w of read.list) {
+                        const h = hydrated.get(String(w.canonicalId || ""));
+                        if (!h) continue;
+                        if (!w.options && h.options) w.options = h.options;
+                        if (!w.correctAnswer && h.correctAnswer) w.correctAnswer = h.correctAnswer;
+                        if (!w.analysis && h.analysis) w.analysis = h.analysis;
+                        if (!w.kadian && h.kadian) w.kadian = h.kadian;
+                    }
+                }
+            }
+            catch { /* enrichment is best-effort */ }
             const mod = params.get('module');
             const filtered = (mod && mod !== 'all' ? read.list.filter((w) => w.module === mod) : read.list)
                 .slice().sort((a, b) => (Number(!!a.mastered) - Number(!!b.mastered)) || (a.lastAt - b.lastAt));

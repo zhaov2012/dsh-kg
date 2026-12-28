@@ -454,6 +454,7 @@ export function applyPoolMigrations(db) {
     }
     catch { /* 迁移失败不击杀宿主；白盒 schema 版本会对账失配（响亮可见） */ }
 }
+let _DatabaseSyncCtor = null;
 const state = { db: null, failed: false, path: null, schemaOk: false };
 /** 库文件绝对路径（用户数据根下） */
 export function poolDbPath(dataDir) {
@@ -570,6 +571,8 @@ export async function openPoolDb(dataDir, opts = {}) {
             return { db: null };
         }
         const db = new DatabaseSync(path);
+        _DatabaseSyncCtor = DatabaseSync;
+        if (!state.path) state.path = path;
         db.exec('PRAGMA journal_mode=WAL;');
         /**
          * cycle-61 v9-b：忙等超时（毫秒）。
@@ -633,6 +636,31 @@ export async function openPoolDb(dataDir, opts = {}) {
 }
 /** 当前连接（同步取；未打开返回 null） */
 export function poolDb() { return state.db; }
+/**
+ * 确保主连接已同步打开（G2 审查修复：热重载跨代时旧兜底服务器仍在监听 8410，
+ * 新一代卸载清理调 resetPoolDb() 把共享 state.db 关掉后，旧服务器的请求路径
+ * 只读 poolDb() 会永远拿到 null 而谎报「统一池未就绪」。这里做幂等同步重连：
+ * 仅在未显式标记 failed 且文件存在时打开；rebuild 清空绝不走这里）。
+ */
+export function ensurePoolDbOpen(dataDirHint) {
+    if (state.db) return state.db;
+    const target = state.path || (dataDirHint ? join(dataDirHint, POOL_DB_NAME) : null);
+    if (state.failed || !target) return null;
+    try {
+        const DatabaseSync = _DatabaseSyncCtor;
+        if (!DatabaseSync) return null;
+        const db = new DatabaseSync(target);
+        state.path = target;
+        db.exec('PRAGMA journal_mode=WAL;');
+        db.exec('PRAGMA busy_timeout=5000;');
+        db.exec('PRAGMA synchronous=NORMAL;');
+        state.db = db;
+        state.schemaOk = true;
+        return db;
+    } catch {
+        return null;
+    }
+}
 export function poolDbReady() { return !!state.db; }
 export function poolDbStatus() {
     return { ready: !!state.db, failed: state.failed, path: state.path, schemaVersion: POOL_SCHEMA_VERSION };

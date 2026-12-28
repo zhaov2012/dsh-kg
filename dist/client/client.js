@@ -50,6 +50,7 @@ window.__ModuleLoader__.load({
     function __kgR(id) { if (!(id in __kg_reg)) throw new Error('kaogong bundle 缺模块: ' + id); return __kg_reg[id] }
 
     /* ════════════ 模块 client/ui-kit（拓扑序依赖在前） ════════════ */
+
 /**
  * client/ui-kit.ts — 无状态小组件与共享样式常量（cycle-13 T-025 从 client.ts 拆出）
  *
@@ -235,6 +236,8 @@ function RichText({ text: rawText, fontSize, maxHeight }) {
                     openZoom(pt.src, pt.alt);
             }, style: { maxWidth: '100%', maxHeight: 320, display: 'block', margin: '10px 0', borderRadius: 8, border: '1px solid rgba(148,163,184,.25)', cursor: typeof KgZoomCtx._currentValue === 'function' || (typeof QwZoomCtx !== 'undefined' && typeof QwZoomCtx?._currentValue === 'function') ? 'zoom-in' : undefined }, onError: (e) => { if (e && e.target) {
                 e.target.style.display = 'none';
+                // G3 降级提示：配图确实找不到时不再静默消失，给出可见提示
+                if (e.target.parentNode && !e.target.parentNode.querySelector('.kg-img-fallback')) { const hint = document.createElement('span'); hint.className = 'kg-img-fallback'; hint.style.cssText = 'display:inline-block;margin:6px 0;padding:6px 10px;border-radius:8px;background:rgba(245,158,11,.1);border:1px dashed rgba(245,158,11,.45);color:#b45309;font-size:11.5px'; hint.textContent = '⚠ 配图加载失败，可点图放大或到真题卷查看原卷'; e.target.parentNode.appendChild(hint); }
             } } })
         : React.createElement("span", { key: pt.k, style: { whiteSpace: 'pre-wrap' } }, pt.v))));
 }
@@ -423,7 +426,7 @@ class KaogongErrorBoundary extends React.Component {
     }
 }
 
-    __kgM('client/ui-kit', { h, React, KgZoomCtx, entries, kgStorage, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters, MOUNT_PATH, PORTS, APP_NAME, Stat, Bar, Card, RichText, G_BTN, G_BTN_ON, G_TAG, G_CHIP, Sparkline, stageColor, alertColor, KV_TAG, KV_BTN, KV_TH, optionStyle, OptionRow, DIM_META, DimBlock, TagRow, KG_SOURCE_META, SourceBadge, KgLoad, KgErr, KgEmpty, KgChips, KaogongErrorBoundary })
+    __kgM('client/ui-kit', { h, React, KgZoomCtx, entries, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters, kgStorage, MOUNT_PATH, PORTS, APP_NAME, Stat, Bar, Card, RichText, G_BTN, G_BTN_ON, G_TAG, G_CHIP, Sparkline, stageColor, alertColor, KV_TAG, KV_BTN, KV_TH, optionStyle, OptionRow, DIM_META, DimBlock, TagRow, KG_SOURCE_META, SourceBadge, KgLoad, KgErr, KgEmpty, KgChips, KaogongErrorBoundary })
 
     /* ════════════ 模块 client/question/question-lightbox（拓扑序依赖在前） ════════════ */
 /**
@@ -521,6 +524,7 @@ function QwZoomImg({ src, alt, style, onZoom }) {
     __kgM('client/question/question-lightbox', { QwLightbox, QwZoomImg })
 
     /* ════════════ 模块 client/question/question-kit（拓扑序依赖在前） ════════════ */
+
 /**
  * client/question/question-kit.tsx — 统一题目渲染域（cycle-25 v1.20.0）
  *
@@ -540,8 +544,6 @@ function QwZoomImg({ src, alt, style, onZoom }) {
  *  - R9：所有早退 return 在全部 hooks 之后；派生防御读取（C24-2/C24-3）
  *  - 零模块级可变状态（R7 热重载竞态）
  */
-
-
 /* ══════════════ Lightbox 宿主（context 驱动，全组件域共享单实例） ══════════════ */
 /** Lightbox 上下文：openLightbox(src, alt) 由 Host 提供；null = 未启用缩放 */
 const QwZoomCtx = React.createContext(null);
@@ -784,7 +786,7 @@ function QwExamNavigator({ questions, answers, flags, current, onJump }) {
             ? groups.map((g, gi) => React.createElement("div", { key: 'seg-' + gi, style: { marginBottom: gi === groups.length - 1 ? 0 : 11 } }, segHead(g), grid(g.idx)))
             : grid(questions.map((_, i) => i))));
 }
-function QwQuestionCard({ q, mode = 'single', interactive, selected, right, revealed, disabled, onSelect, matCollapsed, matOnToggle, onToggleFlag }) {
+function QwQuestionCard({ q, mode = 'single', interactive, selected, right, revealed, disabled, onSelect, matCollapsed, matOnToggle, onToggleFlag, afterOptions }) {
     const isBrowse = mode === 'browse';
     /**
      * 题号双字段兼容（cycle-62）：统一池出站形状是 `number`，真题卷/模考是 `no`——
@@ -800,13 +802,15 @@ function QwQuestionCard({ q, mode = 'single', interactive, selected, right, reve
         React.createElement(QwMaterial, { text: q.groupMaterial || q.material || '', matRef: q.materialRef || '', collapsed: matCollapsed, onToggle: matOnToggle }),
         React.createElement(QwStem, { q: q }),
         React.createElement(QwOptions, { q: q, interactive: interactive, selected: selected, right: right, revealed: revealed, disabled: disabled, onSelect: onSelect }),
+        // 宿主注入槽：练习模式的提交按钮/判分结果卡紧贴选项下方（在解析之前）
+        afterOptions || null,
         React.createElement(QwAnswerDims, { q: q, revealed: revealed, hideBeforeAnswer: mode === 'practice' || mode === 'exam' })));
 }
 /** 题组材料 key：取材料文本头 24 字（同组题材料一致 → key 稳定 → 切题不重挂） */
 function qwMatKey(text) {
     return String(text || '').slice(0, 24);
 }
-function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, answers, flags, onSelect, onToggleFlag, selected, right, revealed, disabled, browseAnswers }) {
+function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, answers, flags, onSelect, onToggleFlag, selected, right, revealed, disabled, browseAnswers, afterOptions }) {
     /* ── hooks（R9）：全顶部恒定 ── */
     const [navCollapsed, setNavCollapsed] = React.useState(false);
     const q = questions[current] || {};
@@ -879,25 +883,55 @@ function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, ans
                     // exam 态：answers[位置号]（与答题卡同键）；practice 态：宿主 selected/right/revealed 三态
                     // cycle-30：browse 态自答对照——selected/revealed/onSelect 与 practice 同构转发
                     // （interactive=true 使选项可点；揭示只在宿主主动对照后发生，不自动判分）
-                    selected: isExam ? (answers && answers[current + 1]) : selected, right: right, revealed: isExam ? false : revealed, disabled: isPractice ? disabled : undefined, onSelect: isExam || isPractice || isBrowse ? onSelect : undefined, onToggleFlag: onToggleFlag ? () => onToggleFlag(current + 1) : undefined }))),
-        React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' } },
+                    selected: isExam ? (answers && answers[current + 1]) : selected, right: right, revealed: isExam ? false : revealed, disabled: isPractice ? disabled : undefined, onSelect: isExam || isPractice || isBrowse ? onSelect : undefined, onToggleFlag: onToggleFlag ? () => onToggleFlag(current + 1) : undefined, afterOptions: isPractice ? afterOptions : undefined }))),
+        // 练习宿主通过 afterOptions 自带提交/判分/翻题区时，不再重复渲染默认底部导航条
+        !(isPractice && afterOptions) ? React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' } },
             React.createElement("button", { style: KV_BTN, disabled: current <= 0, onClick: () => onJump(Math.max(0, current - 1)) }, '← 上一题'),
             React.createElement("button", { style: KV_BTN, disabled: current >= questions.length - 1, onClick: () => onJump(Math.min(questions.length - 1, current + 1)) }, '下一题 →'),
-            React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: '#64748b' } }, (current + 1) + ' / ' + questions.length))));
+            React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: '#64748b' } }, (current + 1) + ' / ' + questions.length)) : null));
 }
 
     __kgM('client/question/question-kit', { QwZoomHost, QwNumberBadge, QwSourceMeta, QwTypeTag, QwMaterial, QwStem, QwOptions, QwAnswerDims, QwExamNavigator, QwQuestionCard, QwPaperMode })
 
     /* ════════════ 模块 client/views/study-view（拓扑序依赖在前） ════════════ */
+
 /**
  * study-view.ts — 学习类视图族（cycle-13 T-025 从 client.ts 拆出）
  * 仪表盘 / 刷题 / 错题本 / 图形推理 / 深度题库。
  * cycle-13 对话窗口瘦身：会话练题控件已整体删除，
  * 练题流程收敛到左栏「考公学习」面板（对话窗口回归纯对话）。
  */
-
+// ── 补丁：练习卷计时（每卷限时 + 暂停 + 超时未答题判 0 分计入 /check）──
+// · draw() 开卷时 setPaperTotal 同步开表：SRS 卷 60s/题、随机/专项卷 55s/题（向上取整）。
+// · 「⏸ 暂停」在未揭示当前题判分时才可用（已判分=该题已定格，不能靠暂停偷时间）。
+// · 归零时逐题 POST /check {answer:''} 把未答题判 0（错题进错题本，mastery 口径计入），
+//   然后展示「⏰ 时间到」结算卡。手动交卷按实际剩余题数同样补判。
+const KG_PRACTICE_LIMITS = {
+    'SRS 智能（错题回炉）': 60,
+    '随机 / 专项 / 题型卷': 55,
+};
+function kgPaperLimitSec(n, mode) {
+    const per = mode === 'srs' ? KG_PRACTICE_LIMITS['SRS 智能（错题回炉）'] : KG_PRACTICE_LIMITS['随机 / 专项 / 题型卷'];
+    return n * per;
+}
+function kgFormatClock(sec) {
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.max(0, sec % 60);
+    return (h > 0 ? String(h).padStart(2, '0') + ':' : '') + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+}
+async function kgSubmitBlank(api, q) {
+    if (!q)
+        return null;
+    try {
+        return await api('/check', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ question: q, answer: '' }),
+        });
+    }
+    catch {
+        return null;
+    }
+}
 // cycle-25：题目七段渲染接入统一组件域 question-kit（组装器 + QwZoomHost 图片放大宿主）
-
 /* ════════════ cycle-15 专项刷题记忆（/api/memory · 按工作区命名空间隔离）════════════
    三端同步契约：manifest 声明 /api/memory → server/srs.js memoryApi 实现 → 本视图族消费。
    语义：进入专项视图时读「上次练到 xx 的 xx 题」，翻题/换题时静默回写；
@@ -1045,33 +1079,6 @@ function NativeDashboardView({ api, onGo }) {
                 React.createElement(Stat, { v: (extra.avgExam || 0) + '%', l: "\u6A21\u8003\u5747\u5206\u7387", color: "#14b8a6" }),
                 React.createElement(Stat, { v: (stats.wrong && stats.wrong.open) || 0, l: "\u5F85\u6D88\u706D\u9519\u9898", color: "#dc2626" }))) : null));
 }
-// ── 补丁：练习卷计时助手（combo 内联版；与 dist/client/views/study-view.js 同源）──
-// · SRS 卷 60s/题、随机/专项卷 55s/题；超时空闲题逐题 POST /check {answer:''} 判 0 分。
-const KG_PRACTICE_LIMITS = {
-    'SRS 智能（错题回炉）': 60,
-    '随机 / 专项 / 题型卷': 55,
-};
-function kgPaperLimitSec(n, mode) {
-    const per = mode === 'srs' ? KG_PRACTICE_LIMITS['SRS 智能（错题回炉）'] : KG_PRACTICE_LIMITS['随机 / 专项 / 题型卷'];
-    return n * per;
-}
-function kgFormatClock(sec) {
-    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.max(0, sec % 60);
-    return (h > 0 ? String(h).padStart(2, '0') + ':' : '') + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
-}
-async function kgSubmitBlank(api, q) {
-    if (!q)
-        return null;
-    try {
-        return await api('/check', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ question: q, answer: '' }),
-        });
-    }
-    catch {
-        return null;
-    }
-}
 function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs, initialKadian = '', initialCategory = '' }) {
     const MODULES = ['判断推理', '言语理解与表达', '数量关系', '资料分析', '常识判断', '政治理论'];
     /**
@@ -1085,18 +1092,41 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     // 修复 wrongbook 传 {srs:1} 但此处恒 true 的死参——用户切随机后从错题本跳回，
     // 现在能强制回到 SRS 回炉态。
     const [srs, setSrs] = React.useState(initialSrs === undefined ? true : !!initialSrs);
-    const [q, setQ] = React.useState(null);
-    const [sel, setSel] = React.useState(null);
-    const [result, setResult] = React.useState(null);
-    const [busy, setBusy] = React.useState(false);
-    const [stat, setStat] = React.useState({ done: 0, right: 0 });
     // cycle-15：专项刷题记忆（上次练到 xx 的 xx 题；hook 数恒定，R9）
     const { data: memData, loaded: memLoaded, save: memSave } = useKgMem(api, 'practice');
     const [memOff, setMemOff] = React.useState(false);
     const remember = (question, mod) => { if (question)
         memSave({ module: mod || module || '', question }); };
-    const queueRef = React.useRef([]); // 单一数据源：剩余题队列
-    const [queueLen, setQueueLen] = React.useState(0);
+    // ── 本卷状态（答题卡修复）：整卷题单固定不收缩；已答/判分/草稿都按「位置号（1-based）」记，
+    //    翻题只移动 pos，不再 slice 队列 —— 答题卡才能看到全卷与真实已答进度。
+    const [paper, setPaper] = React.useState([]);
+    const paperRef = React.useRef([]); // 与 paper 同源，供计时器/超时补判闭包读取最新值
+    const [pos, setPos] = React.useState(0);
+    const [answers, setAnswers] = React.useState({}); // 位置号 → 已提交答案字母（'' = 超时未答按 0 分）
+    const [results, setResults] = React.useState({}); // 位置号 → /check 判分结果
+    const resultsRef = React.useRef({});
+    const [drafts, setDrafts] = React.useState({}); // 位置号 → 未提交的选项草稿
+    const [flags, setFlags] = React.useState(() => new Set()); // 位置号 → 答题卡标记
+    React.useEffect(() => { resultsRef.current = results; }, [results]);
+    const [busy, setBusy] = React.useState(false);
+    const q = paper[pos] || null;
+    const posNo = pos + 1;
+    const sel = answers[posNo] != null ? answers[posNo] : (drafts[posNo] || null);
+    const result = results[posNo] || null;
+    // 本次统计从已提交答案/判分结果派生：重答不重复计数，超时补判的未答题计入已答但不计对
+    const stat = { done: Object.keys(answers).filter((k) => answers[k] != null).length, right: Object.values(results).filter((r) => r && r.isCorrect).length };
+    const loadPaper = (list) => {
+        const arr = Array.isArray(list) ? list : [];
+        paperRef.current = arr;
+        resultsRef.current = {};
+        setPaper(arr);
+        setPos(0);
+        setAnswers({});
+        setResults({});
+        setDrafts({});
+        setFlags(new Set());
+        setPaperTotal(arr.length);
+    };
     /** cycle-66：本卷固定题数（抽题时确定；答完即交卷，不自动续抽） */
     const [paperTotal, setPaperTotal] = React.useState(0);
     // ── 补丁：卷计时（限时 + 暂停 + 超时判 0）──
@@ -1139,29 +1169,55 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     const drainRemaining = async () => {
         setDraining(true);
         try {
-            const rest = queueRef.current.slice();
-            const first = rest[0] || null;
-            if (first) {
-                await kgSubmitBlank(api, first);
+            const list = paperRef.current.slice();
+            const resNow = resultsRef.current || {};
+            const pending = [];
+            let missed = 0;
+            for (let i = 0; i < list.length; i++) {
+                const no = i + 1;
+                if (resNow[no])
+                    continue; // 已判分的题不重复交
+                missed++;
+                pending.push({ no, q: list[i] });
             }
-            for (const rq of rest.slice(1)) {
-                await kgSubmitBlank(api, rq);
+            for (const it of pending) {
+                const r = await kgSubmitBlank(api, it.q);
+                // 超时未答按 0 分计：记录判分结果并计入已答，供答题卡/结果卡展示
+                setAnswers((m) => ({ ...m, [it.no]: '' }));
+                setResults((m) => ({ ...m, [it.no]: r || { isCorrect: false, correctAnswer: it.q.correctAnswer || it.q.answer, timeout: true } }));
+                resultsRef.current = { ...resultsRef.current, [it.no]: r || { isCorrect: false, correctAnswer: it.q.correctAnswer || it.q.answer, timeout: true } };
             }
-            setOverdueMsg({ total: paperTotal, missed: paperTotal - stat.done });
+            setOverdueMsg({ total: list.length, missed });
         }
         finally {
             setDraining(false);
             setTimeUp(true);
         }
     };
+    const jumpTo = (i) => {
+        const arr = paperRef.current;
+        if (!arr.length)
+            return;
+        const next = Math.max(0, Math.min(arr.length - 1, i));
+        if (next === pos)
+            return;
+        setPos(next);
+        remember(arr[next], module); // cycle-15：翻题即记忆（写「上次练到」）
+    };
+    // 「下一题 →」：优先跳到本题之后第一道未判分的题；都在后方则顺序前进
     const takeNext = () => {
-        const rest = queueRef.current.slice(1);
-        queueRef.current = rest;
-        setQueueLen(rest.length);
-        setQ(rest[0] || null);
-        setSel(null);
-        setResult(null);
-        remember(rest[0], module); // cycle-15：翻题即记忆（写「上次练到」）
+        const arr = paperRef.current;
+        const resNow = resultsRef.current || {};
+        let next = pos + 1;
+        while (next < arr.length && resNow[next + 1])
+            next++;
+        if (next >= arr.length) {
+            const firstOpen = arr.findIndex((_, i) => !resNow[i + 1]);
+            if (firstOpen < 0)
+                return;
+            next = firstOpen;
+        }
+        jumpTo(next);
     };
     const draw = React.useCallback(async (mod, useSrs, cat) => {
         /**
@@ -1189,19 +1245,12 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
         const data = await api(url);
         const list = data.questions || [];
         if (!list.length) {
-            queueRef.current = [];
+            loadPaper([]);
             setPaperTotal(0);
-            setQueueLen(0);
-            setQ(null);
             return;
         }
-        queueRef.current = list;
-        // 本卷总题数（答题卡分母 + 「已答 x/N」进度口径）
-        setPaperTotal(list.length);
-        setQueueLen(list.length - 1);
-        setQ(list[0]);
-        setSel(null);
-        setResult(null);
+        // 整卷保留：答题卡分母/已答态/跳转都以完整卷为准（不再 slice 收缩）
+        loadPaper(list);
         openPaper(list.length, useSrs ? 'srs' : 'random'); // 补丁：开卷即开表
         remember(list[0], mod); // cycle-15：抽题即记忆
     }, [api]);
@@ -1264,11 +1313,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
                 if (cancelled)
                     return;
                 const dq = (d.questions || [])[0] || null;
-                queueRef.current = dq ? [dq] : [];
-                setQueueLen(0);
-                setQ(dq);
-                setSel(null);
-                setResult(null);
+                loadPaper(dq ? [dq] : []);
                 if (dq)
                     remember(dq, dq.module || '');
             }
@@ -1279,18 +1324,30 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     const submit = async () => {
         if (!q || !sel || busy)
             return;
+        const no = posNo;
+        const ans = String(sel || '').split('').sort().join('');
         setBusy(true);
         try {
             const r = await api('/check', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ question: q, answer: String(sel || '').split('').sort().join('') }),
+                body: JSON.stringify({ question: q, answer: ans }),
             });
-            setResult(r);
-            setStat((st) => ({ done: st.done + 1, right: st.right + (r.isCorrect ? 1 : 0) }));
+            // 按位置号写入：翻题后结果仍归属原题，答题卡与顶部统计同步更新
+            setAnswers((m) => ({ ...m, [no]: ans }));
+            setResults((m) => ({ ...m, [no]: r }));
+            resultsRef.current = { ...resultsRef.current, [no]: r };
         }
         finally {
             setBusy(false);
         }
+    };
+    // 重答本题：清掉本题的判分/答案，回到可作答态（不重复计数）
+    const redoCurrent = () => {
+        const no = posNo;
+        setAnswers((m) => { const n = { ...m }; delete n[no]; return n; });
+        setResults((m) => { const n = { ...m }; delete n[no]; return n; });
+        const rn = { ...resultsRef.current }; delete rn[no]; resultsRef.current = rn;
+        setDrafts((m) => { const n = { ...m }; delete n[no]; return n; });
     };
     // 模块选择面板
     if (!module) {
@@ -1299,18 +1356,14 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
                 ? React.createElement(KgMemBanner, { key: 'kgmem-practice', data: memData, text: '上次练到「' + (memData.module || '未记录模块') + '」· ' + String((memData.question && memData.question.stem) || '').slice(0, 26) + '…', onResume: () => {
                         const mq = memData.question;
                         setModule(memData.module || '判断推理');
-                        queueRef.current = [mq]; // 恢复队列=只含上次那题，「下一题」走正常抽题
-                        setQueueLen(0);
-                        setQ(mq);
-                        setSel(null);
-                        setResult(null);
+                        loadPaper([mq]); // 恢复单题卷（上次那题）
                     }, onDismiss: () => setMemOff(true) })
                 : null,
             React.createElement(Card, { title: "\u270F\uFE0F \u9009\u62E9\u7EC3\u4E60\u6A21\u5757" },
                 React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 14, flexWrap: 'wrap' } },
                     React.createElement("button", { style: { ...KV_BTN, ...(srs ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => setSrs(true) }, '🧠 SRS 智能（错题回炉优先）'),
                     React.createElement("button", { style: { ...KV_BTN, ...(!srs ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => setSrs(false) }, '🎲 随机抽题')),
-                React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 10 } }, MODULES.map(m2 => React.createElement("div", { key: m2, style: { border: '1.5px solid rgba(148,163,184,.25)', borderRadius: 12, padding: 14, cursor: 'pointer', textAlign: 'center' }, onClick: () => { setModule(m2); queueRef.current = []; setQueueLen(0); draw(m2, srs); } },
+                React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 10 } }, MODULES.map(m2 => React.createElement("div", { key: m2, style: { border: '1.5px solid rgba(148,163,184,.25)', borderRadius: 12, padding: 14, cursor: 'pointer', textAlign: 'center' }, onClick: () => { setModule(m2); loadPaper([]); draw(m2, srs); } },
                     React.createElement("div", { style: { fontWeight: 800, fontSize: 13.5 } }, m2),
                     React.createElement("div", { style: { fontSize: 11, color: 'var(--text-muted)', marginTop: 4 } }, '点击开始'))))),
             stat.done > 0 ? React.createElement(Card, { title: "\u672C\u6B21\u7EC3\u4E60" },
@@ -1339,6 +1392,33 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     // kg-UI-10：多选题判定（题型标记 multi / 正确答案多字母）→ 多选可作答
     const qIsMulti = kgIsMultiQuestion(q);
     const kgSubmitHint = qIsMulti ? '本题为多选题——可选择多个选项（需选出全部正确项）' : '请选择一个选项后提交';
+    // 全卷是否已全部判分（含超时未答补判）→ 结果卡给「本卷已答完 · 再来一张」
+    const allDone = paper.length > 0 && paper.every((_, i) => results[i + 1]);
+    const nextOpen = paper.findIndex((_, i) => i !== pos && !results[i + 1]);
+    const hasNext = pos < paper.length - 1 || nextOpen >= 0;
+    // 选项正下方的作答区（afterOptions 槽）：提交按钮 / 未选提示 / 判分结果卡 + 翻题按钮
+    // 与选项同属题目卡内部，不再把「提交判分」「下一题」散落在卡片外面的页面底部。
+    const answerActions = !answered
+        ? React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, flexWrap: 'wrap' } },
+            React.createElement("button", { className: "kg-navbtn on", disabled: busy || draining || timeUp, style: { padding: '9px 22px', borderRadius: 10 }, onClick: submit }, busy || draining ? '判分中…' : '✅ 提交判分'),
+            !sel ? React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-faint)' } }, kgSubmitHint) : null)
+        : React.createElement("div", { style: { marginTop: 12, paddingTop: 12, borderTop: '1px dashed rgba(148,163,184,.35)' } },
+            React.createElement(Card, { title: correct ? '✅ 回答正确' : '❌ 回答错误' },
+                React.createElement("div", { style: { display: 'flex', gap: 10, marginBottom: 10, fontSize: 12.5, flexWrap: 'wrap' } },
+                    React.createElement("span", { style: { color: correct ? '#10b981' : '#ef4444', fontWeight: 700 } }, '你的答案 ' + (String(sel || '') === '' ? '未作答' : String(sel || '').split('').join('、'))),
+                    React.createElement("span", { style: { color: '#10b981', fontWeight: 700 } }, '正确答案 ' + (result.correctAnswer || result.answer || q.correctAnswer)),
+                    result.timeout ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.14)', color: '#b45309' } }, '⏰ 超时未答 · 判 0 分') : null,
+                    result.wrongEvent ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.12)', color: '#6366f1' } }, result.wrongEvent.type === 'mastered' ? '🎉 错题已掌握' : result.wrongEvent.type === 'promoted' ? '⬆ 升箱至 ' + result.wrongEvent.box : '📕 已入错题本') : null),
+                !q.analysis ? React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)' } }, '该题无解析') : null,
+                // 翻题按钮唯一出现处：结果卡底部（上一题 / 下一题 或 完成交卷 / 重答 / 错题本）
+                React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap', alignItems: 'center' } },
+                    React.createElement("button", { style: KV_BTN, disabled: pos <= 0, onClick: () => jumpTo(pos - 1) }, '← 上一题'),
+                    hasNext && !allDone
+                        ? React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => takeNext() }, '下一题 →')
+                        : React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => draw(module, srs) }, '✅ 本卷已答完 · 再来一张'),
+                    React.createElement("button", { style: KV_BTN, onClick: redoCurrent }, '重答本题'),
+                    onGoWrongbook ? React.createElement("button", { style: KV_BTN, onClick: onGoWrongbook }, '去错题本') : null),
+                allDone ? React.createElement("div", { style: { marginTop: 10, padding: '8px 12px', background: 'rgba(16,185,129,.1)', borderRadius: 8, fontSize: 12, color: '#059669' } }, '🎉 本卷（' + paperTotal + ' 题）已完成：答对 ' + stat.right + '/' + stat.done + ' 题' + (stat.done > stat.right ? '，错题已入错题本' : '')) : null));
     // kg-UI-09：题目区不再被 780px 限宽压窄（用户报「显示面积太窄」）
     return (React.createElement("div", { style: { maxWidth: 1180 } },
         React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
@@ -1348,36 +1428,26 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
             qIsMulti ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.14)', color: '#b45309' } }, '多选题 · 可多选 · 需选全') : null,
             q.fromWrongBook ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(239,68,68,.12)', color: '#ef4444' } }, '📕 错题回炉·箱' + q.box) : null,
             React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-muted)' } }, '本次 ' + stat.done + ' 题 · 对 ' + stat.right),
-            React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-faint)' } }, '第 ' + Math.max(1, paperTotal - queueLen) + '/' + (paperTotal || queueLen + 1) + ' 题')),
-        React.createElement(QwZoomHost, { children: React.createElement(QwPaperMode, { mode: "practice", questions: [
-                    ...queueRef.current.map((x) => ({
-                        no: x.number, score: x.score, type: x.type, module: x.module || module,
-                        source: x.source, exam: x.exam, year: x.year, region: x.region, paperFile: x.paperFile,
-                        stem: x.stem, options: x.options, answer: x.correctAnswer || x.answer, correctAnswer: x.correctAnswer, requirement: x.requirement, analysis: x.analysis,
-                        groupMaterial: x.groupMaterial || '',
-                        groupMaterialNo: x.groupMaterialNo || 0,
-                        // cycle-43（评审修复 issue #5 后果③）：透传五维标注——API 已供 dims、
-                        // 共享卡 QwQuestionCard 已消费 q.dims，但本处组装练习卡时漏传 → 五维块不渲染。
-                        dims: x.dims,
-                    })),
-                ], current: 0, onJump: (i) => {
-                    // 跳转 = 重排队列头（保持既有 takeNext 单一数据源语义；i>0 时把前面的题移到队尾循环）
-                    const arr = queueRef.current.slice();
-                    if (i > 0 && i < arr.length) {
-                        const head = arr.splice(0, i);
-                        arr.push(...head);
-                        queueRef.current = arr;
-                        setQueueLen(arr.length - 1);
-                    }
-                    const nq = arr[0] || null;
-                    setQ(nq);
-                    setSel(null);
-                    setResult(null);
-                    remember(nq, module);
-                }, paperMeta: { subject: q.module || module }, selected: sel, right: result ? (result.correctAnswer || result.answer || q.correctAnswer) : undefined, revealed: !!result, disabled: !!result, onSelect: (L) => { if (!result) {
-                        setPaused(false);
-                        setSel((prev) => (qIsMulti ? kgToggleLetters(prev, L) : L));
-                    } } }) }),
+            React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-faint)' } }, '第 ' + posNo + '/' + (paperTotal || paper.length) + ' 题')),
+        React.createElement(QwZoomHost, { children: React.createElement(QwPaperMode, {
+                mode: "practice",
+                questions: paper.map((x, i) => ({
+                    no: i + 1, score: x.score, type: x.type, module: x.module || module,
+                    source: x.source, exam: x.exam, year: x.year, region: x.region, paperFile: x.paperFile,
+                    stem: x.stem, options: x.options, answer: x.correctAnswer || x.answer, correctAnswer: x.correctAnswer, requirement: x.requirement, analysis: x.analysis,
+                    groupMaterial: x.groupMaterial || '',
+                    groupMaterialNo: x.groupMaterialNo || 0,
+                    // cycle-43（评审修复 issue #5 后果③）：透传五维标注——API 已供 dims、
+                    // 共享卡 QwQuestionCard 已消费 q.dims，但本处组装练习卡时漏传 → 五维块不渲染。
+                    dims: x.dims,
+                })),
+                current: pos, onJump: (i) => jumpTo(i),
+                // 答题卡数据源：answers 按位置号记录已提交答案（含超时未答的空串），flags 记录标记
+                answers: answers, flags: flags, onToggleFlag: (no) => setFlags((prev) => { const n = new Set(prev); if (n.has(no)) n.delete(no); else n.add(no); return n; }),
+                paperMeta: { subject: q.module || module }, selected: sel, right: result ? (result.correctAnswer || result.answer || q.correctAnswer) : undefined, revealed: !!result, disabled: !!result || timeUp,
+                onSelect: (L) => { if (!result && !timeUp)
+                    setDrafts((prev) => ({ ...prev, [posNo]: qIsMulti ? kgToggleLetters(prev[posNo] || '', L) : L })); },
+                afterOptions: answerActions }) }),
         (lettersOnly && (stemHasImg || isTuxingType))
             ? React.createElement("div", { style: { fontSize: 11.5, color: '#b45309', background: 'rgba(245,158,11,.08)', border: '1px solid rgba(245,158,11,.25)', borderRadius: 9, padding: '7px 10px', marginTop: 8 } }, optImgCount > 0
                 ? 'ℹ 该题选项配图已在题库数据源中收录 ' + optImgCount + ' 个，其余选项为纯字母——请结合题干图与解析推理作答。'
@@ -1396,21 +1466,8 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
                     '限时 ' + kgFormatClock(limitSec) + ' 已用完：已答 ' + stat.done + '/' + paperTotal + ' 题，未答 ' + overdueMsg.missed + ' 题已按 0 分计（错题进入错题本）。') : null,
                 React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 10 } },
                     React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => draw(module, srs) }, '再来一张'),
-                    React.createElement("button", { style: KV_BTN, onClick: () => { setModule(''); setTimeUp(false); setQ(null); } }, '回模块页')))) : null,
-        !answered ? (sel ? React.createElement("button", { className: "kg-navbtn on", disabled: busy, style: { marginTop: 6, padding: '9px 22px', borderRadius: 10 }, onClick: submit }, busy ? '判分中…' : '✅ 提交判分') : React.createElement("div", { style: { fontSize: 11.5, color: 'var(--text-faint)', marginTop: 6 } }, kgSubmitHint)) : null,
-        answered ? React.createElement(Card, { title: correct ? '✅ 回答正确' : '❌ 回答错误' },
-            React.createElement("div", { style: { display: 'flex', gap: 10, marginBottom: 10, fontSize: 12.5, flexWrap: 'wrap' } },
-                React.createElement("span", { style: { color: correct ? '#10b981' : '#ef4444', fontWeight: 700 } }, '你的答案 ' + String(sel || '').split('').join('、')),
-                React.createElement("span", { style: { color: '#10b981', fontWeight: 700 } }, '正确答案 ' + q.correctAnswer),
-                result.wrongEvent ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.12)', color: '#6366f1' } }, result.wrongEvent.type === 'mastered' ? '🎉 错题已掌握' : result.wrongEvent.type === 'promoted' ? '⬆ 升箱至 ' + result.wrongEvent.box : '📕 已入错题本') : null),
-            !q.analysis ? React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)' } }, '该题无解析') : null,
-            React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 14 } },
-                queueLen > 0
-                    ? React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => takeNext() }, '下一题 →')
-                    : React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => draw(module, srs) }, '✅ 本卷已答完 · 再来一张'),
-                React.createElement("button", { style: KV_BTN, onClick: () => { setSel(null); setResult(null); } }, '重答本题'),
-                onGoWrongbook ? React.createElement("button", { style: KV_BTN, onClick: onGoWrongbook }, '去错题本') : null),
-            queueLen === 0 ? React.createElement("div", { style: { marginTop: 10, padding: '8px 12px', background: 'rgba(16,185,129,.1)', borderRadius: 8, fontSize: 12, color: '#059669' } }, '🎉 本卷（' + paperTotal + ' 题）已完成：答对 ' + stat.right + '/' + stat.done + ' 题' + (stat.done > stat.right ? '，错题已入错题本' : '')) : null) : null));
+                    React.createElement("button", { style: KV_BTN, onClick: () => { setModule(''); setTimeUp(false); loadPaper([]); } }, '回模块页')))) : null,
+    ));
 }
 function KgHistoryImport({ api }) {
     const [kw, setHikw] = React.useState('');
@@ -1742,7 +1799,7 @@ function NativeTuxingView({ api }) {
         dims.length ? React.createElement("div", { style: { marginTop: 14 } }, dims) : null));
 }
 
-    __kgM('client/views/study-view', { NativeDashboardView, NativePracticeView, NativeWrongbookView, NativeTuxingView })
+    __kgM('client/views/study-view', { kgPaperLimitSec, kgFormatClock, kgSubmitBlank, NativeDashboardView, NativePracticeView, NativeWrongbookView, NativeTuxingView })
 
     /* ════════════ 模块 client/views/huasheng13-md（拓扑序依赖在前） ════════════ */
 /**

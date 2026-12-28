@@ -261,7 +261,7 @@ export function QwExamNavigator({ questions, answers, flags, current, onJump }) 
             ? groups.map((g, gi) => React.createElement("div", { key: 'seg-' + gi, style: { marginBottom: gi === groups.length - 1 ? 0 : 11 } }, segHead(g), grid(g.idx)))
             : grid(questions.map((_, i) => i))));
 }
-export function QwQuestionCard({ q, mode = 'single', interactive, selected, right, revealed, disabled, onSelect, matCollapsed, matOnToggle, onToggleFlag }) {
+export function QwQuestionCard({ q, mode = 'single', interactive, selected, right, revealed, disabled, onSelect, matCollapsed, matOnToggle, onToggleFlag, afterOptions }) {
     const isBrowse = mode === 'browse';
     /**
      * 题号双字段兼容（cycle-62）：统一池出站形状是 `number`，真题卷/模考是 `no`——
@@ -277,13 +277,15 @@ export function QwQuestionCard({ q, mode = 'single', interactive, selected, righ
         React.createElement(QwMaterial, { text: q.groupMaterial || q.material || '', matRef: q.materialRef || '', collapsed: matCollapsed, onToggle: matOnToggle }),
         React.createElement(QwStem, { q: q }),
         React.createElement(QwOptions, { q: q, interactive: interactive, selected: selected, right: right, revealed: revealed, disabled: disabled, onSelect: onSelect }),
+        // 宿主注入槽：练习模式的提交按钮/判分结果卡紧贴选项下方（在解析之前）
+        afterOptions || null,
         React.createElement(QwAnswerDims, { q: q, revealed: revealed, hideBeforeAnswer: mode === 'practice' || mode === 'exam' })));
 }
 /** 题组材料 key：取材料文本头 24 字（同组题材料一致 → key 稳定 → 切题不重挂） */
 function qwMatKey(text) {
     return String(text || '').slice(0, 24);
 }
-export function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, answers, flags, onSelect, onToggleFlag, selected, right, revealed, disabled, browseAnswers }) {
+export function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, answers, flags, onSelect, onToggleFlag, selected, right, revealed, disabled, browseAnswers, afterOptions }) {
     /* ── hooks（R9）：全顶部恒定 ── */
     const [navCollapsed, setNavCollapsed] = React.useState(false);
     const q = questions[current] || {};
@@ -356,9 +358,10 @@ export function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMe
                     // exam 态：answers[位置号]（与答题卡同键）；practice 态：宿主 selected/right/revealed 三态
                     // cycle-30：browse 态自答对照——selected/revealed/onSelect 与 practice 同构转发
                     // （interactive=true 使选项可点；揭示只在宿主主动对照后发生，不自动判分）
-                    selected: isExam ? (answers && answers[current + 1]) : selected, right: right, revealed: isExam ? false : revealed, disabled: isPractice ? disabled : undefined, onSelect: isExam || isPractice || isBrowse ? onSelect : undefined, onToggleFlag: onToggleFlag ? () => onToggleFlag(current + 1) : undefined }))),
-        React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' } },
+                    selected: isExam ? (answers && answers[current + 1]) : selected, right: right, revealed: isExam ? false : revealed, disabled: isPractice ? disabled : undefined, onSelect: isExam || isPractice || isBrowse ? onSelect : undefined, onToggleFlag: onToggleFlag ? () => onToggleFlag(current + 1) : undefined, afterOptions: isPractice ? afterOptions : undefined }))),
+        // 练习宿主通过 afterOptions 自带提交/判分/翻题区时，不再重复渲染默认底部导航条
+        !(isPractice && afterOptions) ? React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' } },
             React.createElement("button", { style: KV_BTN, disabled: current <= 0, onClick: () => onJump(Math.max(0, current - 1)) }, '← 上一题'),
             React.createElement("button", { style: KV_BTN, disabled: current >= questions.length - 1, onClick: () => onJump(Math.min(questions.length - 1, current + 1)) }, '下一题 →'),
-            React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: '#64748b' } }, (current + 1) + ' / ' + questions.length))));
+            React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: '#64748b' } }, (current + 1) + ' / ' + questions.length)) : null));
 }

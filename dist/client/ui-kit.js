@@ -137,7 +137,7 @@ export const kgStorage = {
     },
 };
 export const MOUNT_PATH = '/dsh-kg';
-export const PORTS = [8400, 8401, 8402, 8403, 8404];
+export const PORTS = [8410, 8411, 8412, 8413, 8414];
 export const APP_NAME = 'dsh-kg';
 export function Stat({ v, l, color }) {
     return (React.createElement("div", { style: { background: 'var(--surface-card,#fff)', borderRadius: 14, padding: '16px 8px', textAlign: 'center', boxShadow: '0 1px 3px rgba(0,0,0,.07)', border: '1px solid rgba(148,163,184,.12)' } },
@@ -184,6 +184,8 @@ export function RichText({ text: rawText, fontSize, maxHeight }) {
                     openZoom(pt.src, pt.alt);
             }, style: { maxWidth: '100%', maxHeight: 320, display: 'block', margin: '10px 0', borderRadius: 8, border: '1px solid rgba(148,163,184,.25)', cursor: typeof KgZoomCtx._currentValue === 'function' || (typeof QwZoomCtx !== 'undefined' && typeof QwZoomCtx?._currentValue === 'function') ? 'zoom-in' : undefined }, onError: (e) => { if (e && e.target) {
                 e.target.style.display = 'none';
+                // G3 降级提示：配图确实找不到时不再静默消失，给出可见提示
+                if (e.target.parentNode && !e.target.parentNode.querySelector('.kg-img-fallback')) { const hint = document.createElement('span'); hint.className = 'kg-img-fallback'; hint.style.cssText = 'display:inline-block;margin:6px 0;padding:6px 10px;border-radius:8px;background:rgba(245,158,11,.1);border:1px dashed rgba(245,158,11,.45);color:#b45309;font-size:11.5px'; hint.textContent = '⚠ 配图加载失败，可点图放大或到真题卷查看原卷'; e.target.parentNode.appendChild(hint); }
             } } })
         : React.createElement("span", { key: pt.k, style: { whiteSpace: 'pre-wrap' } }, pt.v))));
 }

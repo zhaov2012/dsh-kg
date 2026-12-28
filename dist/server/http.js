@@ -14,7 +14,7 @@ import { createServer } from 'node:http';
 import { writeFileSync, appendFileSync, mkdirSync, createReadStream, statSync } from 'node:fs';
 import { join, resolve, dirname, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { safeImagePath, resolveNaokuImage } from '../adapters/naokuImage.js';
+import { safeImagePath, resolveNaokuImage, resolveKgImage } from '../adapters/naokuImage.js';
 // 图片 MIME 白名单统一走 shared/media（四个出图端点同口径，杜绝 415 判据漂移）
 import { imageMime } from '../shared/media.js';
 import { CAPABILITIES, NODE_META, EDGE_META, buildGraph, graphMetrics, healthScore, degreeAnalysis, labelPropagation, clusteringCoefficient, brandesBetweenness, topoLayers, layeredLayout, } from '../shared/manifest.js';
@@ -280,8 +280,9 @@ function serveKgImage(params, res) {
         ;
         return;
     }
-    // 占位协议：kgimg://<相对 xingcezhenti 的路径>；防御 http(s)/越级引用/绝对路径
-    if (/^https?:/i.test(rel) || rel.includes('..') || resolve(rel) === rel) {
+    // 占位协议：kgimg://<相对某图片仓库根的路径>（xingcezhenti / GongkaoNaoku / gk-tuxing）；
+    // 防御 http(s)/越级引用/盘符绝对路径。/90-图片/... 这类以斜杠开头的仓库相对路径是合法占位（是根相对而非系统绝对路径）。
+    if (/^https?:/i.test(rel) || rel.includes('..') || /^[a-zA-Z]:/.test(rel)) {
         try {
             res.writeHead(403);
             res.end('forbidden');
@@ -292,9 +293,12 @@ function serveKgImage(params, res) {
     }
     // cycle-22：深度题库（naoku）内联图占位引用的扩展名与磁盘不符（DB 记 .webp，磁盘 39051 个全是 .png）
     // → 先原样探测（练习链路占位路径与磁盘一致），未命中再按 basename 换扩展名兜底（与 naoku-img 端点同族语义）。
+    // 多仓修复：kgimg 占位既来自 xingcezhenti（png），也来自 GongkaoNaoku（webp）与 gk-tuxing（assets/q）——
+    // 只在 xingcezhenti 找会让漫画题/深度题库内联图全部 404（前端 onError 静默隐藏 → 用户看不到图）。
+    // 现在按候选仓库根依次探测（xingcezhenti → GongkaoNaoku → gk-tuxing），越界/非白名单扩展名一律拒绝。
     let target = safeImagePath(getRepoRoot(), rel);
     if (!target) {
-        const alt = resolveNaokuImage(getRepoRoot(), '/' + rel.replace(/^\/+/, ''));
+        const alt = resolveNaokuImage(getRepoRoot(), rel);
         if (alt)
             target = safeImagePath(getRepoRoot(), alt);
     }

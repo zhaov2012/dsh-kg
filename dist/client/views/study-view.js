@@ -186,7 +186,19 @@ export function NativeDashboardView({ api, onGo }) {
                 React.createElement(Stat, { v: (extra.avgExam || 0) + '%', l: "\u6A21\u8003\u5747\u5206\u7387", color: "#14b8a6" }),
                 React.createElement(Stat, { v: (stats.wrong && stats.wrong.open) || 0, l: "\u5F85\u6D88\u706D\u9519\u9898", color: "#dc2626" }))) : null));
 }
-export function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs, initialKadian = '', initialCategory = '', initialQuestionId = '' }) {
+// kg-PLAN-05：解析 '政治理论:6,常识判断:6,...' 配额串（保留给定顺序 = 固定做题顺序）
+function kgParseMix(mixStr) {
+    const out = [];
+    for (const part of String(mixStr || '').split(',')) {
+        const [m, n] = part.split(':');
+        const mod = String(m || '').trim();
+        const cnt = parseInt(n, 10);
+        if (mod && Number.isFinite(cnt) && cnt > 0)
+            out.push({ module: mod, count: Math.min(50, cnt) });
+    }
+    return out;
+}
+export function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs, initialKadian = '', initialCategory = '', initialQuestionId = '', initialMix = '', initialMixLabel = '' }) {
     const MODULES = ['判断推理', '言语理解与表达', '数量关系', '资料分析', '常识判断', '政治理论'];
     /**
      * cycle-66（用户要求「改为每次固定几道答题卷」）：一轮练习 = 固定 N 题的一张卷。
@@ -194,7 +206,9 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
      * N=10：一次坐下能做完，又不至于每题都要回模块页重开。
      */
     const PAPER_SIZE = 10;
-    const [module, setModule] = React.useState(initialModule || '');
+    const mixSpec = kgParseMix(initialMix);
+    const [mixActive, setMixActive] = React.useState(mixSpec.length > 0);
+    const [module, setModule] = React.useState(mixSpec.length > 0 ? (initialMixLabel || '混合卷') : (initialModule || ''));
     // cycle-49：initialSrs 显式传入时以其为准（undefined → 保留默认 true）。
     // 修复 wrongbook 传 {srs:1} 但此处恒 true 的死参——用户切随机后从错题本跳回，
     // 现在能强制回到 SRS 回炉态。
@@ -415,6 +429,63 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
             setDrawBusy(false);
         }
     }, [api, remember]);
+    // kg-PLAN-05：按计划卡配额从题库抽混合卷（不走错题回炉 /questions?sort=srs）。
+    // 每模块独立请求 /pool/questions?module=..&count=n（池端点上限 50），不足时补抽一次带图/无图池，
+    // 按 mix 给定模块顺序拼接（政治→常识→资料→判断→言语→数量）。
+    const drawMix = React.useCallback(async (spec, label) => {
+        setDrawBusy(true);
+        setEmptyMsg('');
+        setFallbackNotice('');
+        setActiveKadian('');
+        setSrs(false);
+        try {
+            const merged = [];
+            const seen = new Set();
+            const short = [];
+            for (const item of spec) {
+                const want = item.count;
+                let got = [];
+                const r1 = await api('/pool/questions?module=' + encodeURIComponent(item.module) + '&count=' + want);
+                got = ((r1 && r1.questions) || []).slice();
+                if (got.length < want) {
+                    try {
+                        const r2 = await api('/pool/questions?module=' + encodeURIComponent(item.module) + '&count=' + Math.min(50, want + 20) + '&doneDays=0');
+                        const more = (r2 && r2.questions) || [];
+                        const ids = new Set(got.map((q) => String(q.id || q.canonicalId || q.qid || q.stem)));
+                        for (const q of more) {
+                            const k = String(q.id || q.canonicalId || q.qid || q.stem);
+                            if (!ids.has(k)) { ids.add(k); got.push(q); }
+                            if (got.length >= want) break;
+                        }
+                    } catch (e2) { /* keep partial */ }
+                }
+                got = got.filter((q) => {
+                    const k = String(q.id || q.canonicalId || q.qid || q.stem);
+                    if (seen.has(k)) return false;
+                    seen.add(k);
+                    return true;
+                }).slice(0, want).map((q) => Object.assign({}, q, { module: q.module || item.module, fromWrongBook: false }));
+                if (got.length < want) short.push(item.module + ' 差 ' + (want - got.length) + ' 题');
+                merged.push(...got);
+            }
+            if (!merged.length) {
+                loadPaper([]);
+                setPaperTotal(0);
+                setEmptyMsg('题库暂无可用题目，请稍后重试');
+                return;
+            }
+            setMixActive(true);
+            loadPaper(merged, { limitSec: kgPaperLimitSec(merged.length, 'random'), leftSec: kgPaperLimitSec(merged.length, 'random') });
+            if (short.length) setFallbackNotice('部分模块题量不足：' + short.join('、') + '（本题卷共 ' + merged.length + ' 题）');
+            remember(merged[0], label || (merged[0] && merged[0].module));
+        } catch (e) {
+            loadPaper([]);
+            setPaperTotal(0);
+            setEmptyMsg('混合卷抽题异常：' + String((e && e.message) || e));
+        } finally {
+            setDrawBusy(false);
+        }
+    }, [api, remember]);
     const drawKadian = React.useCallback(async (kad) => {
         if (!kad) return;
         setDrawBusy(true);
@@ -435,7 +506,16 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [api, remember]);
     const setDrawErrClear = () => { setSubmitErr(''); setEmptyMsg(''); };
-    const redrawCurrent = () => activeKadian ? drawKadian(activeKadian) : draw(module, srs);
+    const mixSpecRef = React.useRef(mixSpec);
+    const redrawCurrent = () => (mixActive && mixSpecRef.current.length) ? drawMix(mixSpecRef.current, initialMixLabel) : activeKadian ? drawKadian(activeKadian) : draw(module, srs);
+    const mixBootRef = React.useRef(false);
+    React.useEffect(() => {
+        if (mixBootRef.current || !mixSpec.length)
+            return;
+        mixBootRef.current = true;
+        drawMix(mixSpec, initialMixLabel);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     const [drawBusy, setDrawBusy] = React.useState(false);
     const [emptyMsg, setEmptyMsg] = React.useState('');
     const [fallbackNotice, setFallbackNotice] = React.useState('');
@@ -443,7 +523,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     // v1.7.1：从专题入口带 initialModule 进来时自动抽题（无需再点模块）
     const bootRef = React.useRef(false);
     React.useEffect(() => {
-        if (bootRef.current || (!initialModule && !initialSrs) || initialKadian || initialQuestionId || initialCategory || bootRestoreRef.current)
+        if (mixSpec.length || bootRef.current || (!initialModule && !initialSrs) || initialKadian || initialQuestionId || initialCategory || bootRestoreRef.current)
             return;
         bootRef.current = true;
         const bootMod = initialModule || '全部模块';
@@ -550,7 +630,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     const SNAP_KEY = 'kg-practice-paper-v1';
     const [snapReady, setSnapReady] = React.useState(false);
     React.useEffect(() => {
-        if (bootRestoreRef.current || bootRef.current || initialModule || initialKadian || initialCategory || initialQuestionId) {
+        if (bootRestoreRef.current || bootRef.current || mixSpec.length || initialModule || initialKadian || initialCategory || initialQuestionId) {
             setSnapReady(true);
             return;
         }
@@ -578,7 +658,8 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     React.useEffect(() => {
         if (!snapReady) return;
         try {
-            if (!paper.length) { if (timeUp || module) sessionStorage.removeItem(SNAP_KEY); return; }
+            if (mixSpec.length) { if (!paper.length) sessionStorage.removeItem(SNAP_KEY); return; }
+        if (!paper.length) { if (timeUp || module) sessionStorage.removeItem(SNAP_KEY); return; }
             sessionStorage.setItem(SNAP_KEY, JSON.stringify({
                 paper, pos, answers, results, drafts, flags: Array.from(flags),
                 limitSec, leftSec, timeUp, module, srs,
@@ -701,12 +782,13 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     // kg-UI-09：题目区不再被 780px 限宽压窄（用户报「显示面积太窄」）
     return (React.createElement("div", { style: { maxWidth: 1180 } },
         React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
-            React.createElement("button", { style: KV_BTN, onClick: () => setModule('') }, '← 模块'),
+            React.createElement("button", { style: KV_BTN, onClick: () => { setMixActive(false); setModule(''); } }, '← 模块'),
             React.createElement("span", { style: KV_TAG }, q.module || module),
             q.type ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, (kgIsMultiType(q.type) ? '☑️ ' : '🔘 ') + kgTypeLabel(q.type)) : null,
             qIsMulti ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.14)', color: '#b45309' } }, '多选题 · 可多选 · 需选全') : null,
             q.fromWrongBook ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(239,68,68,.12)', color: '#ef4444' } }, '📕 错题回炉·箱' + q.box) : null,
             activeKadian ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.14)', color: '#4f46e5' } }, '🎯 考点：' + activeKadian) : null,
+            (mixActive && mixSpec.length) ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.14)', color: '#047857' } }, '🔥 ' + (initialMixLabel || '混合卷') + ' ' + mixSpec.map((x) => x.module.slice(0, 2) + x.count).join('/') + '（题库抽题）') : null,
             React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-muted)' } }, '本次 ' + stat.done + ' 题 · 对 ' + stat.right),
             React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-faint)' } }, '第 ' + posNo + '/' + (paperTotal || paper.length) + ' 题')),
         fallbackNotice ? React.createElement("div", { style: { fontSize: 11.5, color: '#b45309', background: 'rgba(245,158,11,.08)', border: '1px solid rgba(245,158,11,.25)', borderRadius: 9, padding: '6px 10px', marginBottom: 8 } }, 'ℹ ' + fallbackNotice) : null,

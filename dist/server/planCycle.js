@@ -90,11 +90,11 @@ export const DEFAULT_SPEC = {
     ],
     rhythm: [
         // 固定做题顺序（用户 2026-12-11 定）：时政/常识 → 资料分析 → 判断推理 → 言语理解 → 数量关系
-        { day: '周一', theme: '时政 · 常识（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题，按固定顺序作答）；主攻加深：时政/常识再 +10（30 分钟）', module: '政治理论', modules: ['政治理论', '常识判断'], go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
-        { day: '周二', theme: '资料分析（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：资料 +12 题限时 ≤48s/题（百化分 / 截位 / 比重反推，错题当天归因）', module: '资料分析', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
-        { day: '周三', theme: '判断推理（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：判断 +11 题（图推 13 类规律 / 定义 / 类比 / 逻辑轮换）', module: '判断推理', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
-        { day: '周四', theme: '言语理解（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：言语 +10 题（逻辑填空成语辨析 / 片段阅读隔天轮换）', module: '言语理解与表达', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
-        { day: '周五', theme: '数量关系（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：数量 +5 题只攻高频题型（工程 / 行程 / 利润 / 排列组合 / 概率），难题直接跳过', module: '数量关系', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
+        { day: '周一', theme: '时政 · 常识（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题，按固定顺序作答）；主攻加深：政治 5 + 常识 5（共 10 题）', module: '政治理论', modules: ['政治理论', '常识判断'], boost: { '政治理论': 5, '常识判断': 5 }, boostLabel: '政治 5 + 常识 5（共 10 题）', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
+        { day: '周二', theme: '资料分析（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：资料 +12 题限时 ≤48s/题（百化分 / 截位 / 比重反推，错题当天归因）', module: '资料分析', boost: { '资料分析': 12 }, boostLabel: '资料 +12 题', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
+        { day: '周三', theme: '判断推理（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：判断 +11 题（图推 13 类规律 / 定义 / 类比 / 逻辑轮换）', module: '判断推理', boost: { '判断推理': 11 }, boostLabel: '判断 +11 题', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
+        { day: '周四', theme: '言语理解（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：言语 +10 题（逻辑填空成语辨析 / 片段阅读隔天轮换）', module: '言语理解与表达', boost: { '言语理解与表达': 10 }, boostLabel: '言语 +10 题', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
+        { day: '周五', theme: '数量关系（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：数量 +5 题只攻高频题型（工程 / 行程 / 利润 / 排列组合 / 概率），难题直接跳过', module: '数量关系', boost: { '数量关系': 5 }, boostLabel: '数量 +5 题', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
         { day: '周六', theme: '整卷 #1', content: '行测整卷 120 分钟（9:00–11:00 对齐考试时段，按 时政/常识 → 资料 → 判断 → 言语 → 数量 作答）+ 复盘 60 分钟；目标 ≤120 分钟做完、错题 ≤33', module: '', go: 'exam', goLabel: '开整卷 ›', view: '真题卷（📝 答题模式）' },
         { day: '周日', theme: '整卷 #2 + 申论 + 校准', content: '整卷 #2：行测 120 分钟（或时间紧改 60 题 90 分钟半套）+ 快复盘 30 分钟；申论 90 分钟（小题与大作文隔周交替，按 70 分采分线批改）+ 本周错题全部回炉 + 下周排程校准（每月首个周日加做月度体检）', module: '', go: 'exam', goLabel: '开整卷 ›', view: '真题卷 ＋ 申论 ＋ 错题本' },
     ],
@@ -214,6 +214,8 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
             go: r.go || '',
             goLabel: r.goLabel || '去练 ›',
             view: r.view || '',
+            boost: (r.boost && typeof r.boost === 'object') ? r.boost : {},
+            boostLabel: r.boostLabel || '',
             isToday: fmtDate(dMs) === fmtDate(todayMs),
         });
     }
@@ -229,6 +231,8 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
         go: todayR.go || '',
         goLabel: todayR.goLabel || '去练 ›',
         view: todayR.view || '',
+        boost: (todayR.boost && typeof todayR.boost === 'object') ? todayR.boost : {},
+        boostLabel: todayR.boostLabel || '',
     };
     const phase = phaseTable.find((t) => focusWeek >= t.weekStart && focusWeek <= t.weekEnd) || null;
     return {
@@ -325,6 +329,22 @@ export function mergeSpec(saved) {
         out.phases = base.phases;
     if (!Array.isArray(out.rhythm) || !out.rhythm.length)
         out.rhythm = base.rhythm;
+    else {
+        // kg-PLAN-05：存量 cycle-plan.json 的 rhythm 早于 boost 字段 → 按 day 补齐默认 boost/boostLabel，
+        // 并把「全模块保温…」文案的加深尾句与 boostLabel 对齐（保温文案保留存量表述）。
+        out.rhythm = out.rhythm.map((item) => {
+            const b = base.rhythm.find((x) => x.day === (item && item.day));
+            if (!b) return item;
+            const merged = { ...b, ...item };
+            if (!merged.boost) merged.boost = b.boost;
+            if (!merged.boostLabel) merged.boostLabel = b.boostLabel;
+            if (typeof merged.content === 'string' && b.boost && merged.content.includes('全模块保温')) {
+                const head = merged.content.split('；主攻加深')[0];
+                merged.content = head + '；主攻加深：' + merged.boostLabel + ' · 题库抽题';
+            }
+            return merged;
+        });
+    }
     if (!Array.isArray(out.rules) || !out.rules.length)
         out.rules = base.rules;
     if (!Array.isArray(out.moduleOrder) || !out.moduleOrder.length)

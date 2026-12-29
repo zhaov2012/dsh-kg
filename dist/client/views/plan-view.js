@@ -161,12 +161,24 @@ export function NativePlanView({ api, onGo }) {
     // v1.0.6：essay 带 auto='1' —— 申论改为「自动挑一道没写过的题直入作答」
     // （用户诉求「申论也自动选题」；用户不必再自己在申论列表里挑题）。
     // 其余入口保持 onGo(r.go, {}) 把参数决定权留给路由层。
-    const goCycle = (r) => {
+    // kg-PLAN-05：计划卡两个练习入口与文案题量严格对齐（不再跳「错题回炉 10 题」导致只出 5 题）：
+    // · 保温入口：全模块混合 50 题（政治 6 + 常识 6 + 资料 12 + 判断 11 + 言语 10 + 数量 5），题库抽题、固定顺序；
+    // · 主攻加深：当天主攻模块额外 +N 题（周一政治 5+常识 5、周二资料 12…），单独成卷。
+    const KG_WARMUP_MIX = '政治理论:6,常识判断:6,资料分析:12,判断推理:11,言语理解与表达:10,数量关系:5';
+    const goCycle = (r, kind) => {
         if (!onGo || !r || !r.go)
             return;
         if (r.go === 'practice') {
-            if (r.module)
-                onGo('practice', { module: r.module });
+            if (kind === 'boost') {
+                const b = r.boost && typeof r.boost === 'object' ? r.boost : {};
+                const mix = Object.entries(b).filter(([, n]) => Number(n) > 0).map(([m, n]) => m + ':' + Number(n)).join(',');
+                if (mix)
+                    onGo('practice', { mix, mixLabel: '主攻加深' });
+                else if (r.module)
+                    onGo('practice', { module: r.module, srs: '0' });
+                return;
+            }
+            onGo('practice', { mix: KG_WARMUP_MIX, mixLabel: '每日保温' });
             return;
         }
         if (r.go === 'essay') {
@@ -265,12 +277,12 @@ export function NativePlanView({ api, onGo }) {
                     React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.5, marginTop: 2 } }, d.content),
                     onGo && d.go
                         ? (d.go === 'practice'
-                            ? React.createElement("div", { style: { marginTop: 6 } },
-                                React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', fontWeight: 700 }, onClick: () => goCycle(d) }, '🎯 主攻 ' + (d.module || '') + ' 去练 ›'),
-                                Array.isArray(d.modules) && d.modules.length > 1
-                                    ? React.createElement("div", { style: { fontSize: 10, color: 'var(--text-faint)', marginTop: 4, lineHeight: 1.6 } },
-                                        '保底同练：' + d.modules.filter((m) => m !== d.module).join(' / ') + '（刷题页每卷 10 题 · 50 题里已含）')
-                                    : null)
+                            ? React.createElement("div", { style: { marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' } },
+                                React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => goCycle(d, 'warmup'), title: '全模块保温 50 题：政治 6 + 常识 6 + 资料 12 + 判断 11 + 言语 10 + 数量 5（题库抽题，按固定顺序）' }, '🔥 全模块保温 50 题 ›'),
+                                d.boost && Object.keys(d.boost).length
+                                    ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700 }, onClick: () => goCycle(d, 'boost'), title: '主攻加深（额外题量，单独成卷）：' + (d.boostLabel || '') }, '🎯 主攻加深 ' + (d.boostLabel || '') + ' ›')
+                                    : null,
+                                React.createElement("div", { style: { fontSize: 10, color: 'var(--text-faint)', lineHeight: 1.5 } }, '题库抽题 · 不走错题回炉'))
                             : React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', marginTop: 6 }, onClick: () => goCycle(d) }, d.goLabel)) : null)))),
             React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
                 React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#0ea5e9)', color: '#fff', border: 0 }, onClick: openRebuild }, '🔁 重建每周计划'),

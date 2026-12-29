@@ -50,6 +50,7 @@ window.__ModuleLoader__.load({
     function __kgR(id) { if (!(id in __kg_reg)) throw new Error('kaogong bundle 缺模块: ' + id); return __kg_reg[id] }
 
     /* ════════════ 模块 client/ui-kit（拓扑序依赖在前） ════════════ */
+
 /**
  * client/ui-kit.ts — 无状态小组件与共享样式常量（cycle-13 T-025 从 client.ts 拆出）
  *
@@ -420,7 +421,8 @@ class KaogongErrorBoundary extends React.Component {
         return this.props.children;
     }
 }
-    __kgM('client/ui-kit', { h, KgZoomCtx, entries, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters, kgStorage, MOUNT_PATH, PORTS, APP_NAME, Stat, Bar, Card, RichText, G_BTN, G_BTN_ON, G_TAG, G_CHIP, Sparkline, stageColor, alertColor, KV_TAG, KV_BTN, KV_TH, optionStyle, OptionRow, DIM_META, DimBlock, TagRow, KG_SOURCE_META, SourceBadge, KgLoad, KgErr, KgEmpty, KgChips, KaogongErrorBoundary, React })
+
+    __kgM('client/ui-kit', { h, React, KgZoomCtx, entries, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters, kgStorage, MOUNT_PATH, PORTS, APP_NAME, Stat, Bar, Card, RichText, G_BTN, G_BTN_ON, G_TAG, G_CHIP, Sparkline, stageColor, alertColor, KV_TAG, KV_BTN, KV_TH, optionStyle, OptionRow, DIM_META, DimBlock, TagRow, KG_SOURCE_META, SourceBadge, KgLoad, KgErr, KgEmpty, KgChips, KaogongErrorBoundary })
 
     /* ════════════ 模块 client/question/question-lightbox（拓扑序依赖在前） ════════════ */
 /**
@@ -516,6 +518,7 @@ function QwZoomImg({ src, alt, style, onZoom }) {
     __kgM('client/question/question-lightbox', { QwLightbox, QwZoomImg })
 
     /* ════════════ 模块 client/question/question-kit（拓扑序依赖在前） ════════════ */
+
 /**
  * client/question/question-kit.tsx — 统一题目渲染域（cycle-25 v1.20.0）
  *
@@ -877,9 +880,11 @@ function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, ans
             React.createElement("button", { style: KV_BTN, disabled: current >= questions.length - 1, onClick: () => onJump(Math.min(questions.length - 1, current + 1)) }, '下一题 →'),
             React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: '#64748b' } }, (current + 1) + ' / ' + questions.length)) : null));
 }
+
     __kgM('client/question/question-kit', { QwZoomHost, QwNumberBadge, QwSourceMeta, QwTypeTag, QwMaterial, QwStem, QwOptions, QwAnswerDims, QwExamNavigator, QwQuestionCard, QwPaperMode })
 
     /* ════════════ 模块 client/views/study-view（拓扑序依赖在前） ════════════ */
+
 /**
  * study-view.ts — 学习类视图族（cycle-13 T-025 从 client.ts 拆出）
  * 仪表盘 / 刷题 / 错题本 / 图形推理 / 深度题库。
@@ -1066,7 +1071,19 @@ function NativeDashboardView({ api, onGo }) {
                 React.createElement(Stat, { v: (extra.avgExam || 0) + '%', l: "\u6A21\u8003\u5747\u5206\u7387", color: "#14b8a6" }),
                 React.createElement(Stat, { v: (stats.wrong && stats.wrong.open) || 0, l: "\u5F85\u6D88\u706D\u9519\u9898", color: "#dc2626" }))) : null));
 }
-function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs, initialKadian = '', initialCategory = '', initialQuestionId = '' }) {
+// kg-PLAN-05：解析 '政治理论:6,常识判断:6,...' 配额串（保留给定顺序 = 固定做题顺序）
+function kgParseMix(mixStr) {
+    const out = [];
+    for (const part of String(mixStr || '').split(',')) {
+        const [m, n] = part.split(':');
+        const mod = String(m || '').trim();
+        const cnt = parseInt(n, 10);
+        if (mod && Number.isFinite(cnt) && cnt > 0)
+            out.push({ module: mod, count: Math.min(50, cnt) });
+    }
+    return out;
+}
+function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs, initialKadian = '', initialCategory = '', initialQuestionId = '', initialMix = '', initialMixLabel = '' }) {
     const MODULES = ['判断推理', '言语理解与表达', '数量关系', '资料分析', '常识判断', '政治理论'];
     /**
      * cycle-66（用户要求「改为每次固定几道答题卷」）：一轮练习 = 固定 N 题的一张卷。
@@ -1074,7 +1091,9 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
      * N=10：一次坐下能做完，又不至于每题都要回模块页重开。
      */
     const PAPER_SIZE = 10;
-    const [module, setModule] = React.useState(initialModule || '');
+    const mixSpec = kgParseMix(initialMix);
+    const [mixActive, setMixActive] = React.useState(mixSpec.length > 0);
+    const [module, setModule] = React.useState(mixSpec.length > 0 ? (initialMixLabel || '混合卷') : (initialModule || ''));
     // cycle-49：initialSrs 显式传入时以其为准（undefined → 保留默认 true）。
     // 修复 wrongbook 传 {srs:1} 但此处恒 true 的死参——用户切随机后从错题本跳回，
     // 现在能强制回到 SRS 回炉态。
@@ -1295,6 +1314,63 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
             setDrawBusy(false);
         }
     }, [api, remember]);
+    // kg-PLAN-05：按计划卡配额从题库抽混合卷（不走错题回炉 /questions?sort=srs）。
+    // 每模块独立请求 /pool/questions?module=..&count=n（池端点上限 50），不足时补抽一次带图/无图池，
+    // 按 mix 给定模块顺序拼接（政治→常识→资料→判断→言语→数量）。
+    const drawMix = React.useCallback(async (spec, label) => {
+        setDrawBusy(true);
+        setEmptyMsg('');
+        setFallbackNotice('');
+        setActiveKadian('');
+        setSrs(false);
+        try {
+            const merged = [];
+            const seen = new Set();
+            const short = [];
+            for (const item of spec) {
+                const want = item.count;
+                let got = [];
+                const r1 = await api('/pool/questions?module=' + encodeURIComponent(item.module) + '&count=' + want);
+                got = ((r1 && r1.questions) || []).slice();
+                if (got.length < want) {
+                    try {
+                        const r2 = await api('/pool/questions?module=' + encodeURIComponent(item.module) + '&count=' + Math.min(50, want + 20) + '&doneDays=0');
+                        const more = (r2 && r2.questions) || [];
+                        const ids = new Set(got.map((q) => String(q.id || q.canonicalId || q.qid || q.stem)));
+                        for (const q of more) {
+                            const k = String(q.id || q.canonicalId || q.qid || q.stem);
+                            if (!ids.has(k)) { ids.add(k); got.push(q); }
+                            if (got.length >= want) break;
+                        }
+                    } catch (e2) { /* keep partial */ }
+                }
+                got = got.filter((q) => {
+                    const k = String(q.id || q.canonicalId || q.qid || q.stem);
+                    if (seen.has(k)) return false;
+                    seen.add(k);
+                    return true;
+                }).slice(0, want).map((q) => Object.assign({}, q, { module: q.module || item.module, fromWrongBook: false }));
+                if (got.length < want) short.push(item.module + ' 差 ' + (want - got.length) + ' 题');
+                merged.push(...got);
+            }
+            if (!merged.length) {
+                loadPaper([]);
+                setPaperTotal(0);
+                setEmptyMsg('题库暂无可用题目，请稍后重试');
+                return;
+            }
+            setMixActive(true);
+            loadPaper(merged, { limitSec: kgPaperLimitSec(merged.length, 'random'), leftSec: kgPaperLimitSec(merged.length, 'random') });
+            if (short.length) setFallbackNotice('部分模块题量不足：' + short.join('、') + '（本题卷共 ' + merged.length + ' 题）');
+            remember(merged[0], label || (merged[0] && merged[0].module));
+        } catch (e) {
+            loadPaper([]);
+            setPaperTotal(0);
+            setEmptyMsg('混合卷抽题异常：' + String((e && e.message) || e));
+        } finally {
+            setDrawBusy(false);
+        }
+    }, [api, remember]);
     const drawKadian = React.useCallback(async (kad) => {
         if (!kad) return;
         setDrawBusy(true);
@@ -1315,7 +1391,16 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [api, remember]);
     const setDrawErrClear = () => { setSubmitErr(''); setEmptyMsg(''); };
-    const redrawCurrent = () => activeKadian ? drawKadian(activeKadian) : draw(module, srs);
+    const mixSpecRef = React.useRef(mixSpec);
+    const redrawCurrent = () => (mixActive && mixSpecRef.current.length) ? drawMix(mixSpecRef.current, initialMixLabel) : activeKadian ? drawKadian(activeKadian) : draw(module, srs);
+    const mixBootRef = React.useRef(false);
+    React.useEffect(() => {
+        if (mixBootRef.current || !mixSpec.length)
+            return;
+        mixBootRef.current = true;
+        drawMix(mixSpec, initialMixLabel);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     const [drawBusy, setDrawBusy] = React.useState(false);
     const [emptyMsg, setEmptyMsg] = React.useState('');
     const [fallbackNotice, setFallbackNotice] = React.useState('');
@@ -1323,7 +1408,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     // v1.7.1：从专题入口带 initialModule 进来时自动抽题（无需再点模块）
     const bootRef = React.useRef(false);
     React.useEffect(() => {
-        if (bootRef.current || (!initialModule && !initialSrs) || initialKadian || initialQuestionId || initialCategory || bootRestoreRef.current)
+        if (mixSpec.length || bootRef.current || (!initialModule && !initialSrs) || initialKadian || initialQuestionId || initialCategory || bootRestoreRef.current)
             return;
         bootRef.current = true;
         const bootMod = initialModule || '全部模块';
@@ -1430,7 +1515,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     const SNAP_KEY = 'kg-practice-paper-v1';
     const [snapReady, setSnapReady] = React.useState(false);
     React.useEffect(() => {
-        if (bootRestoreRef.current || bootRef.current || initialModule || initialKadian || initialCategory || initialQuestionId) {
+        if (bootRestoreRef.current || bootRef.current || mixSpec.length || initialModule || initialKadian || initialCategory || initialQuestionId) {
             setSnapReady(true);
             return;
         }
@@ -1458,7 +1543,8 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     React.useEffect(() => {
         if (!snapReady) return;
         try {
-            if (!paper.length) { if (timeUp || module) sessionStorage.removeItem(SNAP_KEY); return; }
+            if (mixSpec.length) { if (!paper.length) sessionStorage.removeItem(SNAP_KEY); return; }
+        if (!paper.length) { if (timeUp || module) sessionStorage.removeItem(SNAP_KEY); return; }
             sessionStorage.setItem(SNAP_KEY, JSON.stringify({
                 paper, pos, answers, results, drafts, flags: Array.from(flags),
                 limitSec, leftSec, timeUp, module, srs,
@@ -1581,12 +1667,13 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     // kg-UI-09：题目区不再被 780px 限宽压窄（用户报「显示面积太窄」）
     return (React.createElement("div", { style: { maxWidth: 1180 } },
         React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
-            React.createElement("button", { style: KV_BTN, onClick: () => setModule('') }, '← 模块'),
+            React.createElement("button", { style: KV_BTN, onClick: () => { setMixActive(false); setModule(''); } }, '← 模块'),
             React.createElement("span", { style: KV_TAG }, q.module || module),
             q.type ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, (kgIsMultiType(q.type) ? '☑️ ' : '🔘 ') + kgTypeLabel(q.type)) : null,
             qIsMulti ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.14)', color: '#b45309' } }, '多选题 · 可多选 · 需选全') : null,
             q.fromWrongBook ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(239,68,68,.12)', color: '#ef4444' } }, '📕 错题回炉·箱' + q.box) : null,
             activeKadian ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.14)', color: '#4f46e5' } }, '🎯 考点：' + activeKadian) : null,
+            (mixActive && mixSpec.length) ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.14)', color: '#047857' } }, '🔥 ' + (initialMixLabel || '混合卷') + ' ' + mixSpec.map((x) => x.module.slice(0, 2) + x.count).join('/') + '（题库抽题）') : null,
             React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-muted)' } }, '本次 ' + stat.done + ' 题 · 对 ' + stat.right),
             React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-faint)' } }, '第 ' + posNo + '/' + (paperTotal || paper.length) + ' 题')),
         fallbackNotice ? React.createElement("div", { style: { fontSize: 11.5, color: '#b45309', background: 'rgba(245,158,11,.08)', border: '1px solid rgba(245,158,11,.25)', borderRadius: 9, padding: '6px 10px', marginBottom: 8 } }, 'ℹ ' + fallbackNotice) : null,
@@ -2024,6 +2111,7 @@ const prevBtn = React.createElement("button", { style: KV_BTN, disabled: pageOff
             } }, '提交并看思路') : actionRow),
         dims.length ? React.createElement("div", { style: { marginTop: 14 } }, dims) : null));
 }
+
     __kgM('client/views/study-view', { kgPaperLimitSec, kgFormatClock, kgSubmitBlank, NativeDashboardView, NativePracticeView, NativeWrongbookView, NativeTuxingView })
 
     /* ════════════ 模块 client/views/huasheng13-md（拓扑序依赖在前） ════════════ */
@@ -10064,6 +10152,7 @@ function useApiMany(fetcher, paths, deps) {
     __kgM('client/hooks/index', { useApiData, useApiMany })
 
     /* ════════════ 模块 client/views/plan-view（拓扑序依赖在前） ════════════ */
+
 /**
  * client/views/plan-view.tsx — cycle-46 幽灵视图补齐（用户确认项①）
  *
@@ -10225,12 +10314,24 @@ function NativePlanView({ api, onGo }) {
     // v1.0.6：essay 带 auto='1' —— 申论改为「自动挑一道没写过的题直入作答」
     // （用户诉求「申论也自动选题」；用户不必再自己在申论列表里挑题）。
     // 其余入口保持 onGo(r.go, {}) 把参数决定权留给路由层。
-    const goCycle = (r) => {
+    // kg-PLAN-05：计划卡两个练习入口与文案题量严格对齐（不再跳「错题回炉 10 题」导致只出 5 题）：
+    // · 保温入口：全模块混合 50 题（政治 6 + 常识 6 + 资料 12 + 判断 11 + 言语 10 + 数量 5），题库抽题、固定顺序；
+    // · 主攻加深：当天主攻模块额外 +N 题（周一政治 5+常识 5、周二资料 12…），单独成卷。
+    const KG_WARMUP_MIX = '政治理论:6,常识判断:6,资料分析:12,判断推理:11,言语理解与表达:10,数量关系:5';
+    const goCycle = (r, kind) => {
         if (!onGo || !r || !r.go)
             return;
         if (r.go === 'practice') {
-            if (r.module)
-                onGo('practice', { module: r.module });
+            if (kind === 'boost') {
+                const b = r.boost && typeof r.boost === 'object' ? r.boost : {};
+                const mix = Object.entries(b).filter(([, n]) => Number(n) > 0).map(([m, n]) => m + ':' + Number(n)).join(',');
+                if (mix)
+                    onGo('practice', { mix, mixLabel: '主攻加深' });
+                else if (r.module)
+                    onGo('practice', { module: r.module, srs: '0' });
+                return;
+            }
+            onGo('practice', { mix: KG_WARMUP_MIX, mixLabel: '每日保温' });
             return;
         }
         if (r.go === 'essay') {
@@ -10329,12 +10430,12 @@ function NativePlanView({ api, onGo }) {
                     React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.5, marginTop: 2 } }, d.content),
                     onGo && d.go
                         ? (d.go === 'practice'
-                            ? React.createElement("div", { style: { marginTop: 6 } },
-                                React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', fontWeight: 700 }, onClick: () => goCycle(d) }, '🎯 主攻 ' + (d.module || '') + ' 去练 ›'),
-                                Array.isArray(d.modules) && d.modules.length > 1
-                                    ? React.createElement("div", { style: { fontSize: 10, color: 'var(--text-faint)', marginTop: 4, lineHeight: 1.6 } },
-                                        '保底同练：' + d.modules.filter((m) => m !== d.module).join(' / ') + '（刷题页每卷 10 题 · 50 题里已含）')
-                                    : null)
+                            ? React.createElement("div", { style: { marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' } },
+                                React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => goCycle(d, 'warmup'), title: '全模块保温 50 题：政治 6 + 常识 6 + 资料 12 + 判断 11 + 言语 10 + 数量 5（题库抽题，按固定顺序）' }, '🔥 全模块保温 50 题 ›'),
+                                d.boost && Object.keys(d.boost).length
+                                    ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700 }, onClick: () => goCycle(d, 'boost'), title: '主攻加深（额外题量，单独成卷）：' + (d.boostLabel || '') }, '🎯 主攻加深 ' + (d.boostLabel || '') + ' ›')
+                                    : null,
+                                React.createElement("div", { style: { fontSize: 10, color: 'var(--text-faint)', lineHeight: 1.5 } }, '题库抽题 · 不走错题回炉'))
                             : React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', marginTop: 6 }, onClick: () => goCycle(d) }, d.goLabel)) : null)))),
             React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
                 React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#0ea5e9)', color: '#fff', border: 0 }, onClick: openRebuild }, '🔁 重建每周计划'),
@@ -10684,6 +10785,7 @@ function NativeMethodView({ api, initialTopic, onGo }) {
         cur ? (React.createElement(Card, { title: (cur.file || '') + '（' + String(cur.content || '').length + ' 字符）' },
             React.createElement("div", { style: { fontSize: 12.5, lineHeight: 1.85, whiteSpace: 'pre-wrap' } }, cur.content))) : null));
 }
+
     __kgM('client/views/plan-view', { NativePlanView, NativeSearchView, NativeMethodView })
 
     /* ════════════ 模块 client/view-registry（拓扑序依赖在前） ════════════ */
@@ -10898,7 +11000,7 @@ function auditViewMeta() {
                 // 点卷即直入 answer 模式（组件内 initialMode 驱动）；带 paperId 深链命中卷即自动开考。
                 exam: { comp: NativePapersView, key: t => 'ex' + t, props: () => ({ api, onGo: go, initialMode: 'answer', initialPaperId: viewParams.paperId || '' }) },
                 // cycle-49：initialSrs 消费错题本 {srs:1} 深链（修复死参——回炉跳转真正生效）
-                practice: { comp: NativePracticeView, key: t => 'pr' + t + JSON.stringify(viewParams), props: () => ({ api, onGo: go, initialModule: viewParams.module || '', initialSrs: viewParams.srs === undefined ? undefined : !!viewParams.srs, initialKadian: viewParams.kadian || '', initialCategory: viewParams.category || '', initialQuestionId: viewParams.questionId || '', onGoWrongbook: () => setView('wrongbook') }) },
+                practice: { comp: NativePracticeView, key: t => 'pr' + t + JSON.stringify(viewParams), props: () => ({ api, onGo: go, initialModule: viewParams.module || '', initialSrs: viewParams.srs === undefined ? undefined : !!viewParams.srs, initialKadian: viewParams.kadian || '', initialCategory: viewParams.category || '', initialQuestionId: viewParams.questionId || '', initialMix: viewParams.mix || '', initialMixLabel: viewParams.mixLabel || '', onGoWrongbook: () => setView('wrongbook') }) },
                 tuxing: { comp: NativeTuxingView, key: t => 'tx' + t, props: () => ({ api, onGo: go }) },
                 repos: { comp: NativeReposView, key: t => 'rp' + t, props: () => ({ api, onGo: go }) },
                 // cycle-34 阶段 1：统一题库（不进一级导航——收敛进「题库」组，与 discipline㉛ 一致）

@@ -83,7 +83,9 @@ export function schedulePlan(plan, byModule, wrongBook, opts) {
         // 正解 = **最大余数法（Hamilton apportionment）**：先取整（floor），再把剩余名额
         // 按小数部分从大到小逐个 +1（并列时按 basis 既有稳定序，保证确定性）。
         // 守恒证明：Σfloor ≤ B 且 Σfloor ≥ B-n，剩余 R = B-Σfloor ∈ [0, n)，逐个 +1 后恰为 B。
-        const DAILY_BUDGET = 50;
+        const DAILY_BUDGET = (opts && Number.isFinite(Number(opts.dailyBudget)) && Number(opts.dailyBudget) > 0)
+            ? Math.max(30, Math.min(150, Math.round(Number(opts.dailyBudget))))
+            : 50;
         // 保温保底（行测 75 分线的每日结构：每模块每天都碰；资料/判断权重最高，数量只保温）。
         // 错题积压每 5 题 +1 题加量；预算溢出时按 W 从低到高砍到 50（保温层优先存活）。
         const WARMUP_FLOOR = { '政治理论': 6, '常识判断': 6, '资料分析': 12, '判断推理': 11, '言语理解与表达': 10, '数量关系': 5 };
@@ -191,6 +193,7 @@ export function schedulePlan(plan, byModule, wrongBook, opts) {
         });
         return {
             schedule,
+            dailyBudget: DAILY_BUDGET,
             profile: {
                 hasProfile,
                 modules: basis.map(x => ({ module: x.module, rate: typeof x.rate === 'number' ? Math.round(x.rate * 100) + '%' : null, backlog: x.backlog, W: +x.W.toFixed(3) })),

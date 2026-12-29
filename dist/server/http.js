@@ -860,7 +860,7 @@ async function coreApi(path, params, post, method, wsRaw, port) {
     // cycle-30（T-027 清偿）：学习计划智能排程——计划结构 + 作答画像 + 错题积压 →
     // 每日侧重标注 + 题量分配（纯函数；错误收敛 {error} 200，不冒泡）
     // 本地补丁：周期（周）计划——GET 现状 / POST 重建（换年份换起止日一键重生成）
-    if (path === '/api/plan/cycle' || path === '/api/plan/cycle/rebuild') {
+    if (path === '/api/plan/cycle' || path === '/api/plan/cycle/rebuild' || path === '/api/plan/cycle/budget') {
         const r = cycleApi.handle(path, params, post, method, wsRaw);
         if (r !== undefined)
             return r;
@@ -874,6 +874,7 @@ async function coreApi(path, params, post, method, wsRaw, port) {
         return schedulePlan(plan, p.byModule, p.wrongBook, {
             day1: p.planStart,
             rhythm: cspec && cspec.rhythm,
+            dailyBudget: cspec && cspec.dailyBudget,
             canonModule,
         });
     }

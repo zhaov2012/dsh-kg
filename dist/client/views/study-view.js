@@ -194,7 +194,7 @@ function kgParseMix(mixStr) {
         const mod = String(m || '').trim();
         const cnt = parseInt(n, 10);
         if (mod && Number.isFinite(cnt) && cnt > 0)
-            out.push({ module: mod, count: Math.min(50, cnt) });
+            out.push({ module: mod, count: Math.min(200, cnt) });
     }
     return out;
 }
@@ -444,20 +444,28 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
             const short = [];
             for (const item of spec) {
                 const want = item.count;
+                // Pool endpoint caps count at 50 per request: batch requests + dedupe by id until want is filled.
                 let got = [];
-                const r1 = await api('/pool/questions?module=' + encodeURIComponent(item.module) + '&count=' + want);
-                got = ((r1 && r1.questions) || []).slice();
-                if (got.length < want) {
+                const localSeen = new Set();
+                for (let round = 0; round < 8 && got.length < want; round++) {
+                    const need = Math.min(50, Math.max(want - got.length, 20));
+                    const doneDays = round === 0 ? 30 : 0;
+                    let list = [];
                     try {
-                        const r2 = await api('/pool/questions?module=' + encodeURIComponent(item.module) + '&count=' + Math.min(50, want + 20) + '&doneDays=0');
-                        const more = (r2 && r2.questions) || [];
-                        const ids = new Set(got.map((q) => String(q.id || q.canonicalId || q.qid || q.stem)));
-                        for (const q of more) {
-                            const k = String(q.id || q.canonicalId || q.qid || q.stem);
-                            if (!ids.has(k)) { ids.add(k); got.push(q); }
-                            if (got.length >= want) break;
-                        }
-                    } catch (e2) { /* keep partial */ }
+                        const r = await api('/pool/questions?module=' + encodeURIComponent(item.module) + '&count=' + need + '&doneDays=' + doneDays);
+                        list = (r && r.questions) || [];
+                    } catch (e2) { list = []; }
+                    if (!list.length) break;
+                    let added = 0;
+                    for (const q of list) {
+                        const k = String(q.id || q.canonicalId || q.qid || q.stem);
+                        if (seen.has(k) || localSeen.has(k)) continue;
+                        localSeen.add(k);
+                        got.push(q);
+                        added++;
+                        if (got.length >= want) break;
+                    }
+                    if (added === 0 && round >= 1) break;
                 }
                 got = got.filter((q) => {
                     const k = String(q.id || q.canonicalId || q.qid || q.stem);

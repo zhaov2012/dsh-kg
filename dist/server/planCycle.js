@@ -71,9 +71,21 @@ export function weekdayName(ms) {
 /** 每日保温层目标分布（对齐行测 75 分线：资料/判断权重最高，数量只保温）：单位=题 */
 export const DEFAULT_WARMUP = { '常识判断': 6, '政治理论': 6, '资料分析': 12, '判断推理': 11, '言语理解与表达': 10, '数量关系': 5 };
 
+/** Daily warmup budget bounds: default 50, user-adjustable 30..150 (persisted in cycle-plan.json). */
+export const DAILY_BUDGET_MIN = 30;
+export const DAILY_BUDGET_MAX = 150;
+export const DAILY_BUDGET_DEFAULT = 50;
+export function normalizeDailyBudget(v, fallback = DAILY_BUDGET_DEFAULT) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0)
+        return fallback;
+    return Math.max(DAILY_BUDGET_MIN, Math.min(DAILY_BUDGET_MAX, Math.round(n)));
+}
+
 /** 默认规格：2028 备考周期（阶段/节奏/规则与《2028备考分周计划表》一致） */
 export const DEFAULT_SPEC = {
     version: 1,
+    dailyBudget: 50,
     title: '备考周期计划（每周计划）',
     goal: '目标：国考行测 75 / 申论 70 —— 主线：行测做题速度与顺序（限时套题 + 每题最快解法）',
     startDate: '2026-12-14',
@@ -108,6 +120,63 @@ export const DEFAULT_SPEC = {
         '生病 / 出差 → 只保「每天 50 题保温 + 每周第 1 套整卷」，其余全部顺延，不补量。',
     ],
 };
+
+/** Fixed answering order for warmup mix (politics -> common sense -> data -> judgment -> verbal -> quantity). */
+export const WARMUP_ORDER = ['政治理论', '常识判断', '资料分析', '判断推理', '言语理解与表达', '数量关系'];
+const WARMUP_SHORT = { '政治理论': '政治', '常识判断': '常识', '资料分析': '资料', '判断推理': '判断', '言语理解与表达': '言语', '数量关系': '数量' };
+
+/** Largest remainder (Hamilton) apportionment of integer weights into exact total N. */
+export function allocateByWeights(weights, total) {
+    const list = (Array.isArray(weights) ? weights : []).map((w, i) => ({
+        key: (w && typeof w === 'object') ? w.key : i,
+        weight: Math.max(0, Number((w && typeof w === 'object') ? w.weight : w) || 0),
+        order: i,
+    }));
+    const N = Math.max(0, Math.round(Number(total) || 0));
+    const sumW = list.reduce((s, x) => s + x.weight, 0);
+    if (sumW <= 0) {
+        const base = Math.floor(N / (list.length || 1));
+        let rem = N - base * list.length;
+        return list.map((x) => ({ key: x.key, count: base + (rem-- > 0 ? 1 : 0) }));
+    }
+    const rows = list.map((x) => {
+        const exact = (N * x.weight) / sumW;
+        return { key: x.key, order: x.order, base: Math.floor(exact), frac: exact - Math.floor(exact), count: 0 };
+    });
+    let left = N - rows.reduce((s, r) => s + r.base, 0);
+    for (const r of rows)
+        r.count = r.base;
+    const byFrac = rows.slice().sort((a, b) => b.frac - a.frac || a.order - b.order);
+    for (let i = 0; i < byFrac.length && left > 0; i++, left--)
+        byFrac[i].count += 1;
+    return rows.map((r) => ({ key: r.key, count: r.count }));
+}
+
+/** Warmup module allocation for a daily budget, ordered by WARMUP_ORDER; sum always equals budget. */
+export function warmupAllocation(budget) {
+    const b = normalizeDailyBudget(budget, DAILY_BUDGET_DEFAULT);
+    const alloc = allocateByWeights(WARMUP_ORDER.map((m) => ({ key: m, weight: DEFAULT_WARMUP[m] || 5 })), b);
+    return WARMUP_ORDER.map((m) => {
+        const hit = alloc.find((x) => x.key === m);
+        return { module: m, count: hit ? hit.count : 0 };
+    });
+}
+export function warmupMixString(budget) {
+    return warmupAllocation(budget).map((x) => x.module + ':' + x.count).join(',');
+}
+export function warmupSummaryText(budget) {
+    const alloc = warmupAllocation(budget);
+    const b = alloc.reduce((s, x) => s + x.count, 0);
+    return alloc.map((x) => WARMUP_SHORT[x.module] + ' ' + x.count).join(' + ') + '（共 ' + b + ' 题）';
+}
+function warmupContentText(item, budget) {
+    const raw = String((item && item.content) || '');
+    if (!raw.includes('全模块保温'))
+        return raw;
+    const tailIdx = raw.indexOf('；主攻加深');
+    const tail = tailIdx >= 0 ? raw.slice(tailIdx) : '';
+    return '全模块保温：' + warmupSummaryText(budget) + tail;
+}
 
 /** 阶段周数按目标总周数等比缩放（返回实际周数数组；总和即有效总周数） */
 export function scalePhaseWeeks(phases, totalWeeks) {
@@ -208,7 +277,7 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
             date: fmtDate(dMs),
             weekday: WEEKDAYS[wi],
             theme: r.theme || '',
-            content: r.content || '',
+            content: warmupContentText(r, spec.dailyBudget),
             module: canonModule(r.module),
             modules: canonList(r.modules),
             go: r.go || '',
@@ -225,7 +294,7 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
         weekday: WEEKDAYS[weekdayIndex(todayMs)],
         date: fmtDate(todayMs),
         theme: todayR.theme || '',
-        content: todayR.content || '',
+        content: warmupContentText(todayR, spec.dailyBudget),
         module: canonModule(todayR.module),
         modules: canonList(todayR.modules),
         go: todayR.go || '',
@@ -252,6 +321,9 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
         todayRhythm,
         phaseTable,
         weeksList,
+        dailyBudget: normalizeDailyBudget(spec.dailyBudget, DAILY_BUDGET_DEFAULT),
+        warmupMix: warmupMixString(spec.dailyBudget),
+        warmupSummary: warmupSummaryText(spec.dailyBudget),
     };
 }
 
@@ -277,7 +349,7 @@ export function renderCycleMarkdown(spec, plan) {
     L.push('| 日 | 主题 | 内容 | 用插件哪个视图 |');
     L.push('|---|---|---|---|');
     for (const r of (spec.rhythm || [])) {
-        L.push('| ' + (r.day || '') + ' | ' + (r.theme || '') + ' | ' + (r.content || '') + ' | ' + (r.view || '') + ' |');
+        L.push('| ' + (r.day || '') + ' | ' + (r.theme || '') + ' | ' + warmupContentText(r, spec.dailyBudget) + ' | ' + (r.view || '') + ' |');
     }
     L.push('');
     L.push('## 三、各阶段打法');
@@ -349,6 +421,7 @@ export function mergeSpec(saved) {
         out.rules = base.rules;
     if (!Array.isArray(out.moduleOrder) || !out.moduleOrder.length)
         out.moduleOrder = base.moduleOrder;
+    out.dailyBudget = normalizeDailyBudget(out.dailyBudget, DAILY_BUDGET_DEFAULT);
     return out;
 }
 function stamp() {
@@ -413,6 +486,23 @@ export function makeCycleApi({ dataDir, getStore, getMaxDay }) {
             }
             catch { /* 读不到正文不算失败 */ }
             return { ok: true, spec, plan, files: { spec: specFile, md: mdFile }, mdExists: !!md, md: md.slice(0, 20000) };
+        }
+        if (path === '/api/plan/cycle/budget' && method === 'POST') {
+            // Update only dailyBudget; never touch dates, phases, progress, or rebuild files.
+            const rawB = (post || {}).dailyBudget;
+            const nb = Number(rawB);
+            if (!Number.isFinite(nb) || nb < DAILY_BUDGET_MIN || nb > DAILY_BUDGET_MAX) {
+                return { ok: false, error: '日预算需为 ' + DAILY_BUDGET_MIN + '–' + DAILY_BUDGET_MAX + ' 之间的整数（题/天）' };
+            }
+            const cur = getSpec(wsRaw);
+            const next = { ...cur, dailyBudget: Math.round(nb), updatedAt: new Date().toISOString() };
+            try {
+                writeCycleSpec(dataDir, next);
+            }
+            catch (e) {
+                return { ok: false, error: '写入 cycle-plan.json 失败：' + (e && e.message ? e.message : String(e)) };
+            }
+            return { ok: true, dailyBudget: next.dailyBudget, spec: next };
         }
         if (path === '/api/plan/cycle/rebuild' && method === 'POST') {
             const body = post || {};

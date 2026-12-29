@@ -1079,7 +1079,7 @@ function kgParseMix(mixStr) {
         const mod = String(m || '').trim();
         const cnt = parseInt(n, 10);
         if (mod && Number.isFinite(cnt) && cnt > 0)
-            out.push({ module: mod, count: Math.min(50, cnt) });
+            out.push({ module: mod, count: Math.min(200, cnt) });
     }
     return out;
 }
@@ -1329,20 +1329,28 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
             const short = [];
             for (const item of spec) {
                 const want = item.count;
+                // Pool endpoint caps count at 50 per request: batch requests + dedupe by id until want is filled.
                 let got = [];
-                const r1 = await api('/pool/questions?module=' + encodeURIComponent(item.module) + '&count=' + want);
-                got = ((r1 && r1.questions) || []).slice();
-                if (got.length < want) {
+                const localSeen = new Set();
+                for (let round = 0; round < 8 && got.length < want; round++) {
+                    const need = Math.min(50, Math.max(want - got.length, 20));
+                    const doneDays = round === 0 ? 30 : 0;
+                    let list = [];
                     try {
-                        const r2 = await api('/pool/questions?module=' + encodeURIComponent(item.module) + '&count=' + Math.min(50, want + 20) + '&doneDays=0');
-                        const more = (r2 && r2.questions) || [];
-                        const ids = new Set(got.map((q) => String(q.id || q.canonicalId || q.qid || q.stem)));
-                        for (const q of more) {
-                            const k = String(q.id || q.canonicalId || q.qid || q.stem);
-                            if (!ids.has(k)) { ids.add(k); got.push(q); }
-                            if (got.length >= want) break;
-                        }
-                    } catch (e2) { /* keep partial */ }
+                        const r = await api('/pool/questions?module=' + encodeURIComponent(item.module) + '&count=' + need + '&doneDays=' + doneDays);
+                        list = (r && r.questions) || [];
+                    } catch (e2) { list = []; }
+                    if (!list.length) break;
+                    let added = 0;
+                    for (const q of list) {
+                        const k = String(q.id || q.canonicalId || q.qid || q.stem);
+                        if (seen.has(k) || localSeen.has(k)) continue;
+                        localSeen.add(k);
+                        got.push(q);
+                        added++;
+                        if (got.length >= want) break;
+                    }
+                    if (added === 0 && round >= 1) break;
                 }
                 got = got.filter((q) => {
                     const k = String(q.id || q.canonicalId || q.qid || q.stem);
@@ -10210,12 +10218,79 @@ function kgEstimateScore(mastery) {
     return { rows, totalW, est: est == null ? null : Math.round(est * 10) / 10, coveredW: scored.reduce((t, r) => t + r.weight, 0) };
 }
 const KG_TARGET_RATE = { '资料分析': 90, '判断推理': 85, '言语理解与表达': 78, '常识判断': 55, '政治理论': 55, '数量关系': 50 };
+/** Client-side Hamilton apportionment (mirrors server allocateByWeights; deterministic tie-break by order). */
+function kgAllocateByWeights(weights, total) {
+    const list = (Array.isArray(weights) ? weights : []).map((w, i) => ({ key: w.key, weight: Math.max(0, Number(w.weight) || 0), order: i }));
+    const N = Math.max(0, Math.round(Number(total) || 0));
+    const sumW = list.reduce((s, x) => s + x.weight, 0);
+    if (!list.length)
+        return [];
+    if (sumW <= 0) {
+        const base = Math.floor(N / list.length);
+        let rem = N - base * list.length;
+        return list.map((x) => ({ key: x.key, count: base + (rem-- > 0 ? 1 : 0) }));
+    }
+    const rows = list.map((x) => {
+        const exact = (N * x.weight) / sumW;
+        const base = Math.floor(exact);
+        return { key: x.key, order: x.order, base, frac: exact - base, count: base };
+    });
+    let left = N - rows.reduce((s, r) => s + r.base, 0);
+    const byFrac = rows.slice().sort((a, b) => b.frac - a.frac || a.order - b.order);
+    for (let i = 0; i < byFrac.length && left > 0; i++, left--)
+        byFrac[i].count += 1;
+    return rows.map((r) => ({ key: r.key, count: r.count }));
+}
+const KG_WARMUP_WEIGHTS = { '政治理论': 6, '常识判断': 6, '资料分析': 12, '判断推理': 11, '言语理解与表达': 10, '数量关系': 5 };
+const KG_MOD_SHORT = { '政治理论': '政治', '常识判断': '常识', '资料分析': '资料', '判断推理': '判断', '言语理解与表达': '言语', '数量关系': '数量' };
+/** Warmup mix (ordered by KG_FIXED_ORDER, sum = budget). */
+function kgWarmupAllocation(budget) {
+    const b = Math.max(30, Math.min(150, Math.round(Number(budget) || 50)));
+    const rows = kgAllocateByWeights(KG_FIXED_ORDER.map((m) => ({ key: m, weight: KG_WARMUP_WEIGHTS[m] || 5 })), b);
+    return KG_FIXED_ORDER.map((m) => {
+        const hit = rows.find((r) => r.key === m);
+        return { module: m, count: hit ? hit.count : 0 };
+    });
+}
+function kgWarmupMix(budget) {
+    return kgWarmupAllocation(budget).map((x) => x.module + ':' + x.count).join(',');
+}
+function kgWarmupSummary(budget) {
+    const arr = kgWarmupAllocation(budget);
+    const sum = arr.reduce((s, x) => s + x.count, 0);
+    return arr.map((x) => KG_MOD_SHORT[x.module] + ' ' + x.count).join(' + ') + '（共 ' + sum + ' 题）';
+}
+/** Snack/extra allocation: weights = weakness*backlog W from /plan/schedule profile.modules, ordered by KG_FIXED_ORDER. */
+function kgSnackAllocation(profileModules, total) {
+    const list = Array.isArray(profileModules) ? profileModules : [];
+    const wByMod = new Map(list.map((m) => [String(m.module), Math.max(0, Number(m.W) || 0)]));
+    const weights = KG_FIXED_ORDER.map((m) => ({ key: m, weight: wByMod.get(m) || 0 }));
+    const alloc = kgAllocateByWeights(weights, total);
+    return KG_FIXED_ORDER.map((m) => {
+        const hit = alloc.find((r) => r.key === m);
+        const src = list.find((x) => String(x.module) === m) || {};
+        return { module: m, count: hit ? hit.count : 0, rate: src.rate || null, backlog: Number(src.backlog) || 0, W: Number(src.W) || 0 };
+    });
+}
+
+function cplanWarmupMix(cycle) {
+    if (cycle && cycle.plan && typeof cycle.plan.warmupMix === 'string' && cycle.plan.warmupMix) {
+        const parsedB = cycle.plan.warmupMix.split(',').reduce((acc, part) => acc + (parseInt(part.split(':')[1], 10) || 0), 0);
+        const b = Math.max(30, Math.min(150, Math.round(Number(cycle.spec && cycle.spec.dailyBudget) || 50)));
+        if (parsedB === b)
+            return cycle.plan.warmupMix;
+    }
+    const b = Math.max(30, Math.min(150, Math.round(Number(cycle && cycle.spec && cycle.spec.dailyBudget) || 50)));
+    return kgWarmupMix(b);
+}
 function NativePlanView({ api, onGo }) {
+    const [tick, setTick] = React.useState(0);
     // cycle-48：取数迁 useApiMany（语义逐字等价——plan 主源 err 收敛 + sched 弱依赖 fallbackNull）
+    // tick in deps: after daily budget save, smart schedule refetches with the new dailyBudget.
     const { data: dApi, loading, err: schedErr } = useApiMany(api, [
         { key: 'plan', path: '/plan' },
         { key: 'sched', path: '/plan/schedule', fallbackNull: true },
-    ], [api]);
+    ], [api, tick]);
     // 交互补丁（日卡片可点击）：选中当天 → 展开详情面板（全部任务 + 侧重题量）→ 一键跳刷题
     const [selDay, setSelDay] = React.useState(null);
     const [hoverDay, setHoverDay] = React.useState(null);
@@ -10225,7 +10300,6 @@ function NativePlanView({ api, onGo }) {
     // 客户端负责取回真实值，并提供手动推进/回退（POST /progress {day} → 服务端重锚）。
     const [prog, setProg] = React.useState(null);
     const [dayBusy, setDayBusy] = React.useState(false);
-    const [tick, setTick] = React.useState(0);
     const anchoredRef = React.useRef(false);
     // ── 补丁：周期（周）计划 + 一键重建（换年份重开一轮不用再手工捣鼓）──
     const [cycle, setCycle] = React.useState(null);
@@ -10234,6 +10308,11 @@ function NativePlanView({ api, onGo }) {
     const [rbBusy, setRbBusy] = React.useState(false);
     const [rbMsg, setRbMsg] = React.useState('');
     const [rbErr, setRbErr] = React.useState('');
+    // Daily budget controls (persisted to cycle-plan.json dailyBudget via /plan/cycle/budget).
+    const [budgetInput, setBudgetInput] = React.useState('50');
+    const [budgetBusy, setBudgetBusy] = React.useState(false);
+    const [budgetMsg, setBudgetMsg] = React.useState('');
+    const [budgetErr, setBudgetErr] = React.useState('');
     React.useEffect(() => {
         let cancelled = false;
         Promise.resolve(api('/progress')).then((d) => {
@@ -10272,6 +10351,10 @@ function NativePlanView({ api, onGo }) {
         }).catch(() => { });
         return () => { cancelled = true; };
     }, [api, tick]);
+    const cycleDailyBudget = Math.max(30, Math.min(150, Math.round(Number(cycle && cycle.spec && cycle.spec.dailyBudget) || 50)));
+    React.useEffect(() => {
+        setBudgetInput(String(cycleDailyBudget));
+    }, [cycleDailyBudget]);
     React.useEffect(() => {
         if (selDay == null || !panelRef.current)
             return;
@@ -10317,7 +10400,44 @@ function NativePlanView({ api, onGo }) {
     // kg-PLAN-05：计划卡两个练习入口与文案题量严格对齐（不再跳「错题回炉 10 题」导致只出 5 题）：
     // · 保温入口：全模块混合 50 题（政治 6 + 常识 6 + 资料 12 + 判断 11 + 言语 10 + 数量 5），题库抽题、固定顺序；
     // · 主攻加深：当天主攻模块额外 +N 题（周一政治 5+常识 5、周二资料 12…），单独成卷。
-    const KG_WARMUP_MIX = '政治理论:6,常识判断:6,资料分析:12,判断推理:11,言语理解与表达:10,数量关系:5';
+    const warmupMix = cplanWarmupMix(cycle);
+    const warmupSummary = kgWarmupSummary(cycleDailyBudget);
+    const saveBudget = (val) => {
+        const n = Math.round(Number(val));
+        if (!Number.isFinite(n) || n < 30 || n > 150) {
+            setBudgetErr('请输入 30–150 之间的整数');
+            setBudgetMsg('');
+            return;
+        }
+        setBudgetBusy(true);
+        setBudgetErr('');
+        setBudgetMsg('');
+        Promise.resolve(api('/plan/cycle/budget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dailyBudget: n }) }))
+            .then((r) => {
+                setBudgetBusy(false);
+                if (!r || r.error || r.ok === false) {
+                    setBudgetErr((r && r.error) ? String(r.error) : '保存失败');
+                    return;
+                }
+                const savedB = Math.max(30, Math.min(150, Math.round(Number(r.dailyBudget) || n)));
+                setCycle((c) => c ? Object.assign({}, c, { spec: Object.assign({}, c.spec || {}, { dailyBudget: savedB }) }) : c);
+                setBudgetInput(String(savedB));
+                setBudgetMsg('日预算已保存为 ' + savedB + ' 题/天（保温与智能排程同步生效）');
+                setTick((t) => t + 1);
+            })
+            .catch((e) => {
+                setBudgetBusy(false);
+                setBudgetErr('保存失败：' + ((e && e.message) ? e.message : String(e)));
+            });
+    };
+    const goSnack = (n) => {
+        if (!onGo)
+            return;
+        const alloc = kgSnackAllocation(profile && profile.modules, n);
+        const mix = alloc.filter((x) => x.count > 0).map((x) => x.module + ':' + x.count).join(',');
+        if (mix)
+            onGo('practice', { mix, mixLabel: '今日加餐 +' + n + ' 题' });
+    };
     const goCycle = (r, kind) => {
         if (!onGo || !r || !r.go)
             return;
@@ -10331,7 +10451,7 @@ function NativePlanView({ api, onGo }) {
                     onGo('practice', { module: r.module, srs: '0' });
                 return;
             }
-            onGo('practice', { mix: KG_WARMUP_MIX, mixLabel: '每日保温' });
+            onGo('practice', { mix: warmupMix, mixLabel: '每日保温' });
             return;
         }
         if (r.go === 'essay') {
@@ -10427,16 +10547,44 @@ function NativePlanView({ api, onGo }) {
                         React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-muted)' } }, d.date),
                         d.isToday ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.14)', color: '#047857' } }, '今天') : null),
                     React.createElement("div", { style: { fontWeight: 700, fontSize: 12, marginTop: 4 } }, d.theme),
-                    React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.5, marginTop: 2 } }, d.content),
+                    React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.5, marginTop: 2 } },
+                        (d.content && d.content.includes('全模块保温'))
+                            ? ('全模块保温：' + warmupSummary + (d.content.includes('；主攻加深') ? d.content.slice(d.content.indexOf('；主攻加深')) : ''))
+                            : d.content),
                     onGo && d.go
                         ? (d.go === 'practice'
                             ? React.createElement("div", { style: { marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' } },
-                                React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => goCycle(d, 'warmup'), title: '全模块保温 50 题：政治 6 + 常识 6 + 资料 12 + 判断 11 + 言语 10 + 数量 5（题库抽题，按固定顺序）' }, '🔥 全模块保温 50 题 ›'),
+                                React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, 'data-kg-warmup-btn': String(cycleDailyBudget), onClick: () => goCycle(d, 'warmup'), title: '全模块保温 ' + cycleDailyBudget + ' 题：' + warmupSummary + '（题库抽题，按固定顺序 政治→常识→资料→判断→言语→数量）' }, '🔥 全模块保温 ' + cycleDailyBudget + ' 题 ›'),
                                 d.boost && Object.keys(d.boost).length
                                     ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700 }, onClick: () => goCycle(d, 'boost'), title: '主攻加深（额外题量，单独成卷）：' + (d.boostLabel || '') }, '🎯 主攻加深 ' + (d.boostLabel || '') + ' ›')
                                     : null,
                                 React.createElement("div", { style: { fontSize: 10, color: 'var(--text-faint)', lineHeight: 1.5 } }, '题库抽题 · 不走错题回炉'))
                             : React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', marginTop: 6 }, onClick: () => goCycle(d) }, d.goLabel)) : null)))),
+            React.createElement("div", { 'data-kg-budget-box': '1', style: { marginTop: 12, padding: '10px 12px', border: '1px solid rgba(99,102,241,.22)', borderRadius: 10, background: 'rgba(99,102,241,.05)' } },
+                React.createElement("div", { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                    React.createElement("span", { style: { fontSize: 12, fontWeight: 800, color: '#4338ca' } }, '每日题量预算'),
+                    [50, 60, 70, 80].map((v) => React.createElement("button", {
+                        key: 'qb' + v,
+                        className: "kg-navbtn",
+                        'data-kg-budget-preset': String(v),
+                        style: { fontSize: 11, padding: '3px 10px', fontWeight: 700, background: cycleDailyBudget === v ? 'rgba(99,102,241,.18)' : undefined },
+                        disabled: budgetBusy,
+                        onClick: () => saveBudget(v),
+                    }, v + ' 题')),
+                    React.createElement("input", {
+                        type: 'number', min: 30, max: 150, step: 1,
+                        value: budgetInput,
+                        'aria-label': '自定义日预算（30-150）',
+                        'data-kg-budget-input': '1',
+                        style: { width: 72, fontSize: 12, padding: '3px 6px', borderRadius: 6, border: '1px solid rgba(148,163,184,.4)' },
+                        onChange: (e) => setBudgetInput(e.target.value),
+                        onKeyDown: (e) => { if (e.key === 'Enter') saveBudget(budgetInput); },
+                    }),
+                    React.createElement("button", { className: "kg-navbtn", 'data-kg-budget-save': '1', style: { fontSize: 11, padding: '3px 12px', fontWeight: 700 }, disabled: budgetBusy, onClick: () => saveBudget(budgetInput) }, budgetBusy ? '保存中…' : '保存日预算'),
+                    React.createElement("span", { style: { fontSize: 11, color: 'var(--text-muted)' } }, '默认 50，可填 30–150；节假日想多做就调高，当天保温与智能排程一起按新预算')),
+                React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginTop: 5 } }, '当前保温分配：' + warmupSummary + ' · 顺序固定：政治→常识→资料→判断→言语→数量'),
+                budgetErr ? React.createElement("div", { style: { fontSize: 11, color: '#dc2626', marginTop: 4 } }, budgetErr) : null,
+                budgetMsg ? React.createElement("div", { 'data-kg-budget-msg': '1', style: { fontSize: 11, color: '#047857', marginTop: 4 } }, budgetMsg) : null),
             React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
                 React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#0ea5e9)', color: '#fff', border: 0 }, onClick: openRebuild }, '🔁 重建每周计划'),
                 React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-muted)' } }, '换年份重开一轮：只改起始日与目标考试日，阶段 / 节奏 / 规则沿用现有规格'),
@@ -10476,6 +10624,20 @@ function NativePlanView({ api, onGo }) {
                 todayExam
                     ? '要开练就点下一张卡「📆 每周计划」里今天格子的「开整卷 ›」；本卡只说明今天是不是整卷日、补给题量怎么分，不放跳转按钮（否则与周计划重复）。'
                     : '要开练就点下一张卡「📆 每周计划」里当天格子的「🎯 主攻 … 去练 ›」；本卡只说明今天题量怎么分，不放跳转按钮（否则与周计划重复）。'))) : null,
+        React.createElement(Card, { title: '🍱 今日加餐（薄弱模块 + 错题积压权重 · 单独成卷）' },
+            React.createElement("div", { 'data-kg-snack-card': '1', style: { fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.7, marginBottom: 8 } },
+                '状态好或想把节假日进度提前？在保温之外点一份加餐：按当前画像「弱点 × 积压」权重分配到六个模块（不是平均分配），直接从题库抽题、不走错题回炉，单独成卷。'),
+            React.createElement("div", { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                [20, 30, 50].map((n) => React.createElement("button", {
+                    key: 'snack' + n,
+                    className: "kg-navbtn",
+                    'data-kg-snack-btn': String(n),
+                    style: { fontSize: 12, padding: '6px 14px', fontWeight: 700, background: n === 30 ? 'linear-gradient(135deg,#6366f1,#8b5cf6)' : undefined, color: n === 30 ? '#fff' : undefined, border: n === 30 ? 0 : undefined },
+                    onClick: () => goSnack(n),
+                    title: '加餐 +' + n + ' 题（' + kgSnackAllocation(profile && profile.modules, n).filter(x => x.count > 0).map(x => (KG_MOD_SHORT[x.module] || x.module) + ' ' + x.count).join(' + ') + '）',
+                }, n === 30 ? '🍱 今日加餐 +30 题（默认）›' : '加餐 +' + n + ' 题 ›'))),
+            React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginTop: 8 } },
+                '默认 +30 题分配预览：' + kgSnackAllocation(profile && profile.modules, 30).filter(x => x.count > 0).map(x => (KG_MOD_SHORT[x.module] || x.module) + ' ' + x.count + ' 题').join(' · ')),),
         stats ? (React.createElement(Card, { title: '🎯 目标差距 · 行测估分（目标 75）· 差哪块补哪块' },
             (() => {
                 const est = kgEstimateScore(stats.mastery);
@@ -10786,7 +10948,7 @@ function NativeMethodView({ api, initialTopic, onGo }) {
             React.createElement("div", { style: { fontSize: 12.5, lineHeight: 1.85, whiteSpace: 'pre-wrap' } }, cur.content))) : null));
 }
 
-    __kgM('client/views/plan-view', { NativePlanView, NativeSearchView, NativeMethodView })
+    __kgM('client/views/plan-view', { kgAllocateByWeights, kgWarmupAllocation, kgWarmupMix, kgWarmupSummary, kgSnackAllocation, NativePlanView, NativeSearchView, NativeMethodView })
 
     /* ════════════ 模块 client/view-registry（拓扑序依赖在前） ════════════ */
 /** 导航分组 id（顺序即渲染顺序） */

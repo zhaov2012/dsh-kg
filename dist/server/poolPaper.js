@@ -177,8 +177,12 @@ function parseDbOptions(raw) {
             const j = JSON.parse(raw);
             if (Array.isArray(j)) {
                 for (const o of j)
-                    if (o && o.key)
-                        options[o.key] = String(o.text != null ? o.text : (o.label != null ? o.label : ''));
+                    if (o && o.key) {
+                        const t = o.text != null ? String(o.text).trim() : '';
+                        const l = o.label != null ? String(o.label).trim() : '';
+                        const h = o.html != null ? String(o.html).trim() : '';
+                        options[o.key] = (h && (h.indexOf('kgimg') >= 0 || h.indexOf('![') >= 0 || (!t && !l))) ? h : (t || l || h);
+                    }
             }
             else if (j && typeof j === 'object') {
                 options = j;

@@ -100,7 +100,10 @@ function kgOptionsOf(raw) {
                 return;
             }
             const k = String((x.key != null && String(x.key) !== '') ? x.key : String.fromCharCode(65 + i));
-            const txt = (x.text != null && String(x.text) !== '') ? x.text : (x.label != null ? x.label : (x.html != null ? x.html : ''));
+            const _t = (x.text != null ? String(x.text).trim() : '');
+            const _l = (x.label != null ? String(x.label).trim() : '');
+            const _h = (x.html != null ? String(x.html).trim() : '');
+            const txt = (_h && (_h.indexOf('kgimg') >= 0 || _h.indexOf('![') >= 0 || (!_t && !_l))) ? _h : (_t || _l || _h);
             out[k] = String(txt == null ? '' : txt);
         });
         return out;

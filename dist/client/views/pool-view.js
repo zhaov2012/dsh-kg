@@ -18,6 +18,7 @@
  *   · 所有接口字段缺失即降级，绝不抛错进 ErrorBoundary
  */
 import { h, React, Stat, Card, RichText, KV_TAG, KV_BTN, KgLoad } from '../ui-kit.js';
+import { qwSplitReasoningFastest } from '../question/question-kit.js';
 /** 关系类型标签（服务端 REL_TYPE_META 的**降级副本**——服务端缺失时用它兜底；
  *  服务端给了就以服务端为准（单一事实源在服务端，客户端只做兜底不造事实）） */
 const POOL_REL_FALLBACK = {
@@ -390,7 +391,7 @@ function PoolDetail({ d, onClose, onGo, api }) {
         return null;
     const dims = d.dims || {};
     const dimRows = [
-        ['解题思路', dims.reasoning], ['最快解法', dims.fastest], ['易错陷阱', dims.pitfalls],
+        ['解题思路', qwSplitReasoningFastest(dims.reasoning, dims.fastest).steps], ['最快解法', qwSplitReasoningFastest(dims.reasoning, dims.fastest).fastest], ['易错陷阱', dims.pitfalls],
         ['母题规律', dims.mother], ['模型提示', dims.askModel], ['疑点', dims.doubt],
     ].filter((x) => x[1]);
     const optEntries = Object.entries(poolOptionsOf(d.options));

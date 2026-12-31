@@ -44,7 +44,7 @@ export function buildNavGroups() {
         id: g.id,
         label: g.label,
         items: VIEW_META
-            .filter(v => v.group === g.id)
+            .filter(v => v.group === g.id && v.id !== 'graph' && v.id !== 'observability')
             .sort((a, b) => a.order - b.order)
             .map(v => [v.id, v.icon + ' ' + v.label]),
     })).filter(g => g.items.length > 0);

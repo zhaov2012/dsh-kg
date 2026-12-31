@@ -19,6 +19,7 @@
 import { REPOS, XINGCE_MODULES, METHOD_MAP, safeReadFile, parsePlanStructure } from '../adapters/repoData.js';
 import { poolDb, getCachedStats } from '../adapters/poolDb.js';
 import { ensureDomain } from './dataGate.js';
+import { join } from 'node:path';
 /** 学习计划（结构化 + 单日聚焦）——模板文件是**随包资产**（package.json files 声明），
  *  不属于「题库数据」，故仍从数据根读取（它是静态模板，非外源题库）。 */
 export function makeStudyPlan(planFile) {
@@ -190,15 +191,25 @@ export function makeDataApi({ repoRoot, planFile, dataCtx }) {
         if (!db)
             return { topic, error: '统一库未就绪（node:sqlite 不可用）', content: '' };
         // 主题 → 文件名的映射仍由 METHOD_MAP（manifest 声明）提供（单一事实源）
-        const fileName = METHOD_MAP[topic] || METHOD_MAP[(topic || '').slice(0, 2)];
+        const rawKey = String(topic || '').trim().replace(/^skill:/, '').replace(/\.md$/, '');
+        const byBase = Object.values(METHOD_MAP).find((fn) => String(fn).replace(/\.md$/, '') === rawKey);
+        const fileName = METHOD_MAP[topic] || METHOD_MAP[(topic || '').slice(0, 2)] || byBase;
         if (!fileName)
             return { topic, error: '未知方法论主题', content: '', known: Object.keys(METHOD_MAP) };
         try {
             const knId = 'skill:' + String(fileName).replace(/\.md$/, '');
             const row = db.prepare('SELECT body, title, path FROM knowledge WHERE kn_id = ?').get(knId);
+            if (row && String(row.body || '').trim())
+                return { topic, file: fileName, content: String(row.body || ''), title: row.title || '', path: row.path || '', sourceTier: 'pool' };
+            // Fallback to on-disk kaogong-skill reference markdown when DB row missing or empty.
+            const root = (ctx() && (ctx().repoRoot || ctx().dataDir)) || repoRoot || '';
+            const diskFile = root ? join(root, 'kaogong-skill', 'skills', 'kaogong', 'references', fileName) : '';
+            const diskText = diskFile ? readPlanFile(diskFile) : '';
+            if (diskText)
+                return { topic, file: fileName, content: diskText, title: '', sourceTier: 'disk' };
             if (!row)
                 return { topic, file: fileName, error: `方法论未入库：${fileName}（请到「📦 题库管理」安装 kaogong-skill 后重建）`, content: '', ready: false };
-            return { topic, file: fileName, content: String(row.body || ''), title: row.title || '', path: row.path || '', sourceTier: 'pool' };
+            return { topic, file: fileName, content: '', title: row.title || '', sourceTier: 'pool' };
         }
         catch (e) {
             return { topic, error: '读取失败: ' + (e && e.message ? e.message : String(e)), content: '' };

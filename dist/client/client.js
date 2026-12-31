@@ -2202,7 +2202,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
                     onGoWrongbook ? React.createElement("button", { style: KV_BTN, onClick: onGoWrongbook }, '去错题本') : null),
                 allDone ? React.createElement("div", { style: { marginTop: 10, padding: '8px 12px', background: 'rgba(16,185,129,.1)', borderRadius: 8, fontSize: 12, color: '#059669' } }, '🎉 本卷（' + paperTotal + ' 题）已完成：答对 ' + stat.right + '/' + stat.done + ' 题' + (stat.done > stat.right ? '，错题已入错题本' : '')) : null));
     // kg-UI-09：题目区不再被 780px 限宽压窄（用户报「显示面积太窄」）
-    return (React.createElement("div", { style: { maxWidth: 1180, paddingBottom: 68 } },
+    return (React.createElement("div", { style: { maxWidth: 1180 } },
             resumeTip ? React.createElement("div", { "data-kg-resume-tip": "1", style: { margin: "0 0 10px", padding: "8px 12px", borderRadius: 10, background: "#ecfdf5", color: "#047857", fontSize: 12.5, fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center" } },
                 React.createElement("span", null, "✅ 已恢复上次练习进度：共 " + paper.length + " 题，已答 " + Object.keys(answers || {}).filter((k) => answers[k] != null).length + " 题"),
                 React.createElement("button", { style: { border: 0, background: "transparent", cursor: "pointer", color: "#047857" }, onClick: () => setResumeTip("") }, "×")) : null,
@@ -2253,7 +2253,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
                     React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => redrawCurrent() }, '再来一张'),
                     React.createElement("button", { style: KV_BTN, onClick: () => { setModule(''); setTimeUp(false); loadPaper([]); } }, '回模块页')))) : null,
         // Fixed bottom timer bar: stays visible regardless of scroll position
-        React.createElement("div", { "data-kg-timer-bar": "fixed", style: { position: 'fixed', left: 24, right: 168, bottom: 12, zIndex: 9980, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '9px 16px', background: 'var(--surface-card,#fff)', border: '1px solid rgba(99,102,241,.25)', borderRadius: 12, boxShadow: '0 4px 18px rgba(15,23,42,.12)' } },
+        React.createElement("div", { "data-kg-timer-bar": "sticky", style: { position: 'sticky', left: 0, width: '100%', marginTop: 12, bottom: -4, zIndex: 9980, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '9px 16px', background: 'var(--surface-card,#fff)', border: '1px solid rgba(99,102,241,.25)', borderRadius: 12, boxShadow: '0 4px 18px rgba(15,23,42,.12)' } },
             React.createElement("span", { style: { fontFamily: 'monospace', fontSize: 14, fontWeight: 800, color: leftSec <= 60 && !timeUp ? '#ef4444' : timeUp ? '#f59e0b' : 'var(--text-primary,#0f172a)' } }, timeUp ? '⏰ 时间到' : '⏱ ' + kgFormatClock(leftSec) + ' / ' + kgFormatClock(limitSec)),
             !allDone && !timeUp ? React.createElement("button", { style: KV_BTN, disabled: draining, onClick: () => setPaused((p) => !p) }, paused ? '▶ 继续' : '⏸ 暂停') : null,
             React.createElement("span", { style: { fontSize: 11, color: 'var(--text-faint)' } }, '限时 ' + Math.round(limitSec / 60) + ' 分钟（' + (srs ? 'SRS 卷 60s/题' : '55s/题') + '）· 超时未答题判 0 分'),

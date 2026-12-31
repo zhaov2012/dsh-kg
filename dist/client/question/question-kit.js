@@ -140,49 +140,63 @@ export function QwOptions({ q, interactive, selected, right, revealed, disabled,
                     onSelect(L); } } });
     }));
 }
+// Clean markdown residue (**, leading >) from dim strings for clean plain-text rendering.
+function qwCleanDimText(raw) {
+    return String(raw == null ? '' : raw).replace(/\*\*/g, '').replace(/^\s*>\s?/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+// Split "reasoning" into step body and the duplicated trailing "最快解法" block, then dedupe against `fastest`.
+export function qwSplitReasoningFastest(reasoning, fastest) {
+    const full = qwCleanDimText(reasoning);
+    const fField = qwCleanDimText(fastest);
+    if (!full) return { steps: '', fastest: fField };
+    const m = /(?:^|\n+)\s*(?:⚡\s*)?(?:【)?最快解法(?:（[^）]*）)?(?:】)?\s*[：:]/i.exec(full);
+    let steps = full;
+    let fInline = '';
+    if (m) {
+        steps = full.slice(0, m.index).trim();
+        fInline = full.slice(m.index).replace(/^[\s\n]*(?:⚡\s*)?(?:【)?最快解法(?:（[^）]*）)?(?:】)?\s*[：:]\s*/i, '').trim();
+    }
+    // Always strip the inline tail from steps; `fastest` field takes precedence over inline copy.
+    return { steps, fastest: fField || fInline };
+}
 export function QwAnswerDims({ q, revealed, answerOf, hideBeforeAnswer }) {
     const d = q.dims || {};
-    const hasDims = !!(d.analysis || d.kadian || d.reasoning || d.fastest || d.pitfalls || d.mother);
-    /**
-     * ⚠️ cycle-62 答案字段修复（用户报「答案没显示」）：本组件原统一读 `q.answer`，
-     * 但 `/api/questions` 与 `/api/pool/questions` 的**出站映射发的是 `correctAnswer`**
-     * （池原生字段名，见 server/poolApi.ts L266/308）——`q.answer` 恒 undefined
-     * → 「✅ 答案：X」整行永不渲染，只剩解析（用户可感知「有解析但没答案」）。
-     *
-     * 正解 = `correctAnswer` 优先 + `answer` 回落，两者都收成一个本地 answerText：
-     *   · correctAnswer：统一池出站形状（练习/专题/模考主链路）
-     *   · answer：真题卷 parseQuestion 形态（部分卷直出 answer）+ 旧错题快照
-     * 判据同源：hasPlain 与答案行渲染都用同一个 answerText，避免「答案在但守卫说没有」。
-     */
+    const { steps, fastest } = qwSplitReasoningFastest(d.reasoning, d.fastest);
+    const analysisText = String(d.analysis || q.analysis || '').trim();
+    const kadianText = qwCleanDimText(d.kadian || '').slice(0, 48);
+    const pitfallsText = qwCleanDimText(d.pitfalls || '');
+    const motherText = qwCleanDimText(d.mother || '');
+    const hasDims = !!(analysisText || steps || fastest || pitfallsText || motherText);
     const normAns = (v) => Array.isArray(v) ? v.map(x => String(x || '').trim()).filter(Boolean).join('、') : (typeof v === 'string' ? v : '');
     const answerText = normAns(q.correctAnswer) || normAns(q.answer);
-    const hasPlain = !!q.analysis || !!q.reference || !!answerText;
+    const hasPlain = !!answerText || !!q.reference;
     if (!revealed && !hasDims && !hasPlain)
         return null;
-    // cycle-32b（用户报「学习模式的解析要答题之后才能显示」）：占位语义按 mode 分流——
-    // practice/learn 是「作答后判分」场景（hideBeforeAnswer=true）：未揭示时解析/答案/参考答案
-    // 一律占位隐藏（防偷看，cycle-31 放宽条件误伤了这里）；
-    // browse/single 是「看卷面答案」场景（hideBeforeAnswer=false）：解析/参考答案未揭示也完整
-    // 渲染（对照按钮只控制判色不控制内容隐藏，cycle-31 修复的语义只对浏览场景成立）。
     if (!revealed && hideBeforeAnswer) {
         return React.createElement("div", { style: { marginTop: 10, fontSize: 11.5, color: '#94a3b8' } }, '提交作答后显示答案与解析');
     }
-    return (React.createElement("div", { style: { marginTop: 10 } },
-        answerOf || answerText ? (React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 } },
-            React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.14)', color: '#059669' } }, '✅ 答案：' + (answerOf || answerText)))) : null,
-        d.analysis ? React.createElement(DimBlock, { kind: "analysis", text: d.analysis }) : null,
-        d.kadian ? React.createElement(DimBlock, { kind: "kadian", text: d.kadian }) : null,
-        d.reasoning ? React.createElement(DimBlock, { kind: "reasoning", text: d.reasoning }) : null,
-        d.fastest ? React.createElement(DimBlock, { kind: "fastest", text: d.fastest }) : null,
-        d.pitfalls ? React.createElement(DimBlock, { kind: "pitfalls", text: d.pitfalls }) : null,
-        d.mother ? React.createElement(DimBlock, { kind: "mother", text: d.mother }) : null,
-        !d.analysis && q.analysis ? (React.createElement("div", { style: { marginBottom: 10, padding: 12, background: 'rgba(148,163,184,.07)', borderRadius: 10 } },
-            React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: '#64748b' } }, '📖 解析'),
-            React.createElement(AnalysisRichText, { text: q.analysis, fontSize: 13 }))) : null,
-        q.reference ? (React.createElement("details", { style: { fontSize: 12, lineHeight: 1.75 } },
+    const fold = (key, label, content, openBg) => React.createElement("details", { key: key, open: undefined, style: { marginTop: 8, borderRadius: 8, background: openBg || 'rgba(148,163,184,.06)', padding: '7px 10px' } },
+        React.createElement("summary", { style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, color: '#475569' } }, label),
+        React.createElement("div", { style: { marginTop: 7 } }, content));
+    // Fold blocks are shown collapsed by default so the main view stays compact; auto-open via toggle on click.
+    return (React.createElement("div", { "data-kg-analysis-card": "unified", style: { marginTop: 12, padding: '13px 14px', background: 'rgba(148,163,184,.06)', border: '1px solid rgba(148,163,184,.22)', borderRadius: 10 } },
+        React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 } },
+            React.createElement("span", { style: { fontWeight: 700, fontSize: 13, color: '#334155' } }, '📖 解析'),
+            kadianText ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.11)', color: '#4f46e5' } }, '🎯 ' + kadianText) : null,
+            !analysisText && !steps && answerText ? React.createElement("span", { style: { fontSize: 12, fontWeight: 600, color: '#059669' } }, '答案：' + (answerOf || answerText)) : null),
+        fastest ? React.createElement("div", { "data-kg-fastest-bar": "1", style: { marginBottom: 10, padding: '8px 11px', background: 'rgba(245,158,11,.1)', borderLeft: '3px solid #f59e0b', borderRadius: 7 } },
+            React.createElement("span", { style: { fontWeight: 700, fontSize: 12.5, color: '#b45309' } }, '⚡ 最快解法　'),
+            React.createElement(RichText, { text: fastest.replace(/^⚡\s*/, ''), fontSize: 12.5 })) : null,
+        analysisText ? React.createElement(AnalysisRichText, { text: analysisText, fontSize: 13 }) : null,
+        !analysisText && steps ? React.createElement(RichText, { text: steps, fontSize: 13 }) : null,
+        (analysisText && steps) ? fold('reasoning', '🧠 分步推理过程（共 ' + (steps.split(/\n+/).filter(Boolean).length) + ' 步）', React.createElement(RichText, { text: steps, fontSize: 12.5 })) : null,
+        (pitfallsText || motherText) ? fold('extra', [pitfallsText ? '⚠️ 易错点' : '', motherText ? '🧩 母题规律' : ''].filter(Boolean).join(' · '), React.createElement(React.Fragment, null,
+            pitfallsText ? React.createElement("div", { style: { marginBottom: motherText ? 8 : 0 } }, React.createElement(RichText, { text: pitfallsText, fontSize: 12.5 })) : null,
+            motherText ? React.createElement("div", { style: { fontSize: 12.5 } }, React.createElement(RichText, { text: motherText, fontSize: 12.5 })) : null)) : null,
+        q.reference ? React.createElement("details", { style: { fontSize: 12, lineHeight: 1.75, marginTop: 8 } },
             React.createElement("summary", { style: { cursor: 'pointer', color: '#6366f1', fontWeight: 600, fontSize: 12 } }, '▸ 参考答案'),
             React.createElement("div", { style: { marginTop: 8, padding: 10, background: 'rgba(148,163,184,.08)', borderRadius: 8 } },
-                React.createElement(RichText, { text: q.reference })))) : null));
+                React.createElement(RichText, { text: q.reference }))) : null));
 }
 export function QwExamNavigator({ questions, answers, flags, current, onJump }) {
     /**

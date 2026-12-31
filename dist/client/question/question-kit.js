@@ -17,7 +17,7 @@
  *  - R9：所有早退 return 在全部 hooks 之后；派生防御读取（C24-2/C24-3）
  *  - 零模块级可变状态（R7 热重载竞态）
  */
-import { React, entries, RichText, OptionRow, DimBlock, SourceBadge, KV_TAG, KV_BTN, kgOptionsOf, kgTypeLabel, kgIsMultiType } from '../ui-kit.js';
+import { React, entries, RichText, AnalysisRichText, OptionRow, DimBlock, SourceBadge, KV_TAG, KV_BTN, kgOptionsOf, kgTypeLabel, kgIsMultiType } from '../ui-kit.js';
 import { QwLightbox } from './question-lightbox.js';
 /* ══════════════ Lightbox 宿主（context 驱动，全组件域共享单实例） ══════════════ */
 /** Lightbox 上下文：openLightbox(src, alt) 由 Host 提供；null = 未启用缩放 */
@@ -69,23 +69,23 @@ export function QwTypeTag({ q }) {
 }
 export function QwMaterial({ text, matRef: materialRef, collapsed, onToggle }) {
     /* ── R9：hooks 全顶部；自治模式才用的 useState（受控模式下恒 false，hook 链恒定） ── */
-    const [selfCollapsed, setSelfCollapsed] = React.useState(null);
+    const [selfCollapsed, setSelfCollapsed] = React.useState(false);
     const body = String(text || '');
     if (!body)
         return null;
     const wordCount = body.replace(/\s/g, '').length;
-    // 受控模式：collapsed prop 生效；自治模式：长材料默认折叠（首次渲染计算一次）
+    // 受控模式：collapsed prop 生效；自治模式：默认展开（用户可手动收起，状态本次挂载内记忆）
     const isCollapsed = typeof onToggle === 'function'
         ? !!collapsed
-        : (selfCollapsed != null ? selfCollapsed : wordCount > 500);
-    const toggle = typeof onToggle === 'function' ? onToggle : () => setSelfCollapsed((v) => !(v != null ? v : wordCount > 500));
+        : !!selfCollapsed;
+    const toggle = typeof onToggle === 'function' ? onToggle : () => setSelfCollapsed((v) => !v);
     return (React.createElement("div", { style: { marginBottom: 10, padding: 12, background: 'rgba(14,165,233,.06)', borderRadius: 10, borderLeft: '3px solid #0ea5e9' } },
         React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: '#0ea5e9', display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', userSelect: 'none' }, onClick: toggle, title: isCollapsed ? '展开材料' : '折叠材料' },
             React.createElement("span", { style: { display: 'inline-block', transition: 'transform .2s', transform: isCollapsed ? 'rotate(0deg)' : 'rotate(90deg)' } }, '▸'),
             React.createElement("span", null, '📄 材料'),
             materialRef ? React.createElement("span", { style: { fontWeight: 400, fontSize: 10.5, color: '#64748b' } }, String(materialRef).slice(0, 40)) : null,
             React.createElement("span", { style: { fontWeight: 400, fontSize: 10.5, color: '#94a3b8' } }, '约 ' + wordCount + ' 字' + (isCollapsed ? ' · 点击展开' : ''))),
-        !isCollapsed ? React.createElement(RichText, { text: body, fontSize: 12.5 }) : null));
+        !isCollapsed ? React.createElement(RichText, { text: body, fontSize: 12.5, splitItems: true }) : null));
 }
 export function QwStem({ q }) {
     const body = String(q.stem || '');
@@ -103,7 +103,7 @@ export function QwStem({ q }) {
     const hasAsk = ASK_WORDS.test(tail) || /[（(]\s*[）)]|_{2,}/.test(tail);
     const hint = reqRaw || hasAsk ? '' : (kgIsMultiType(q.type) ? '选择全部正确选项' : '选择最符合题意的一项');
     return (React.createElement("div", { style: { marginBottom: 10 } },
-        React.createElement(RichText, { text: body, fontSize: 14 }),
+        React.createElement(RichText, { text: body, fontSize: 14, splitItems: true }),
         reqRaw ? React.createElement("div", { style: { fontSize: 11.5, color: '#f59e0b', marginTop: 6 } }, '作答要求：' + reqRaw) : null,
         hint ? React.createElement("div", { style: { fontSize: 11.5, color: '#94a3b8', marginTop: 6 } }, '▸ ' + hint) : null));
 }
@@ -121,7 +121,7 @@ export function QwOptions({ q, interactive, selected, right, revealed, disabled,
             const isRight = revealed && rightSet.has(String(L).toUpperCase());
             return (React.createElement("div", { key: L, style: { display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 12px', marginTop: 6, border: '1.5px solid ' + (isRight ? '#10b981' : 'rgba(148,163,184,.22)'), background: isRight ? 'rgba(16,185,129,.07)' : 'transparent', borderRadius: 10, fontSize: 13, lineHeight: 1.6 } },
                 React.createElement("div", { style: { width: 24, height: 24, borderRadius: '50%', background: isRight ? '#10b981' : 'rgba(148,163,184,.15)', color: isRight ? '#fff' : 'inherit', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 12, flexShrink: 0 } }, L),
-                React.createElement("div", { style: { flex: 1, minWidth: 0 } }, String(txt || '').includes('![') || String(txt || '').includes('kgimg://') ? React.createElement(RichText, { text: String(txt), fontSize: 13 }) : String(txt))));
+                React.createElement("div", { style: { flex: 1, minWidth: 0 } }, React.createElement(RichText, { text: String(txt == null ? '' : txt), fontSize: 13 }))));
         }));
     }
     // 交互态：OptionRow 三态（idle/chosen/right/wrong）
@@ -178,7 +178,7 @@ export function QwAnswerDims({ q, revealed, answerOf, hideBeforeAnswer }) {
         d.mother ? React.createElement(DimBlock, { kind: "mother", text: d.mother }) : null,
         !d.analysis && q.analysis ? (React.createElement("div", { style: { marginBottom: 10, padding: 12, background: 'rgba(148,163,184,.07)', borderRadius: 10 } },
             React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: '#64748b' } }, '📖 解析'),
-            React.createElement(RichText, { text: q.analysis }))) : null,
+            React.createElement(AnalysisRichText, { text: q.analysis, fontSize: 13 }))) : null,
         q.reference ? (React.createElement("details", { style: { fontSize: 12, lineHeight: 1.75 } },
             React.createElement("summary", { style: { cursor: 'pointer', color: '#6366f1', fontWeight: 600, fontSize: 12 } }, '▸ 参考答案'),
             React.createElement("div", { style: { marginTop: 8, padding: 10, background: 'rgba(148,163,184,.08)', borderRadius: 8 } },
@@ -284,6 +284,30 @@ function qwMatKey(text) {
 export function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, answers, flags, onSelect, onToggleFlag, selected, right, revealed, disabled, browseAnswers, afterOptions }) {
     /* ── hooks（R9）：全顶部恒定 ── */
     const [navCollapsed, setNavCollapsed] = React.useState(false);
+    const [matWidth, setMatWidth] = React.useState(() => {
+        try { const w = parseInt(localStorage.getItem('kg-mat-width') || '', 10); return w >= 280 && w <= 1400 ? w : 460; } catch { return 460; }
+    });
+    const [matLayout, setMatLayout] = React.useState(() => {
+        try { return localStorage.getItem('kg-mat-layout') === 'stack' ? 'stack' : 'side'; } catch { return 'side'; }
+    });
+    const matWrapRef = React.useRef(null);
+    const startMatDrag = React.useCallback((e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = matWidth;
+        const onMove = (ev) => {
+            const maxW = Math.max(380, Math.round((window.innerWidth || 1280) * 0.62));
+            const w = Math.min(maxW, Math.max(280, startW + ev.clientX - startX));
+            setMatWidth(w);
+        };
+        const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+            setMatWidth((w) => { try { localStorage.setItem('kg-mat-width', String(w)); } catch {} return w; });
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+    }, [matWidth]);
     const q = questions[current] || {};
     const isExam = mode === 'exam';
     const isPractice = mode === 'practice';
@@ -304,7 +328,20 @@ export function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMe
         groupPos++;
     }
     const wide = typeof window !== 'undefined' && window.innerWidth >= 1100;
-    // kg-UI-08：材料列不再挤压题目区（38% → 30%、限宽 380px、独立滚动）
+    const sideBySide = wide && matLayout === 'side' && !!groupMaterial;
+    const matMaxWidth = (typeof window !== 'undefined' ? window.innerWidth : 1280) - 360;
+    const matColStyle = sideBySide
+        ? { width: Math.min(matWidth, Math.max(300, matMaxWidth)), maxWidth: '62%', flexShrink: 0, maxHeight: '76vh', overflowY: 'auto', paddingRight: 2 }
+        : { marginBottom: 10, maxHeight: sideBySide ? undefined : '36vh', overflowY: 'auto' };
+    const matToolbar = groupMaterial ? (React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' } },
+        React.createElement("div", { style: { fontSize: 11, color: '#64748b', flex: 1, minWidth: 120 } },
+            '📄 题组材料 · 共 ' + groupCount + ' 题用此材料 · 本组第 ' + groupPos + '/' + groupCount + ' 题',
+            current + 1 < questions.length && questions[current + 1].groupMaterial === q.groupMaterial ? '' : current > 0 && questions[current - 1].groupMaterial === q.groupMaterial ? ' · 下一题换材料' : ''),
+        wide ? React.createElement("button", { style: { ...KV_BTN, fontSize: 10.5, padding: '2px 9px' }, onClick: () => { const next = matLayout === 'side' ? 'stack' : 'side'; setMatLayout(next); try { localStorage.setItem('kg-mat-layout', next); } catch {} } }, matLayout === 'side' ? '⇅ 切换上下通栏' : '◫ 切换左右并排') : null,
+        sideBySide ? React.createElement("button", { style: { ...KV_BTN, fontSize: 10.5, padding: '2px 8px' }, title: '重置材料栏宽度', onClick: () => { setMatWidth(460); try { localStorage.setItem('kg-mat-width', '460'); } catch {} } }, '宽度复位') : null)) : null;
+    const matBlock = groupMaterial ? (React.createElement("div", { ref: matWrapRef, key: qwMatKey(groupMaterial), style: matColStyle },
+        matToolbar,
+        React.createElement(QwMaterial, { text: groupMaterial, matRef: String(q.materialRef || '') || ('材料 ' + String(q.groupMaterialNo || '')) }))) : null;
     return (React.createElement("div", null,
         mode === 'browse' && paperMeta ? (React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' } },
             paperMeta.exam ? React.createElement("span", { style: KV_TAG }, paperMeta.exam + ' ' + paperMeta.year) : null,
@@ -315,12 +352,9 @@ export function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMe
                 React.createElement("span", { style: { fontWeight: 700, fontSize: 12.5 } }, '🗂 答题卡'),
                 React.createElement("button", { style: { ...KV_BTN, fontSize: 10.5, padding: '2px 8px' }, onClick: () => setNavCollapsed((v) => !v) }, navCollapsed ? '展开答题卡' : '收起答题卡')),
             !navCollapsed ? (React.createElement(QwExamNavigator, { questions: questions, answers: (isBrowse && browseAnswers) ? browseAnswers : (answers || {}), flags: flags, current: current, onJump: onJump })) : null),
-        React.createElement("div", { style: wide ? { display: 'flex', gap: 14, alignItems: 'flex-start' } : undefined },
-            groupMaterial ? (React.createElement("div", { key: qwMatKey(groupMaterial), style: wide ? { width: '30%', maxWidth: 380, flexShrink: 0, maxHeight: '70vh', overflowY: 'auto' } : { marginBottom: 10 } },
-                React.createElement("div", { style: { fontSize: 10.5, color: '#64748b', marginBottom: 4 } },
-                    '📄 题组材料 · 共 ' + groupCount + ' 题用此材料 · 本组第 ' + groupPos + '/' + groupCount + ' 题',
-                    current + 1 < questions.length && questions[current + 1].groupMaterial === q.groupMaterial ? '' : current > 0 && questions[current - 1].groupMaterial === q.groupMaterial ? ' · 下一题换材料' : ''),
-                React.createElement(QwMaterial, { text: groupMaterial, matRef: String(q.materialRef || '') || ('材料 ' + String(q.groupMaterialNo || '')) }))) : null,
+        React.createElement("div", { style: sideBySide ? { display: 'flex', gap: 0, alignItems: 'flex-start' } : undefined },
+            matBlock,
+            sideBySide ? React.createElement("div", { onMouseDown: startMatDrag, title: '拖动调整材料栏宽度', style: { width: 14, alignSelf: 'stretch', cursor: 'col-resize', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', userSelect: 'none', color: '#cbd5e1', fontSize: 12 } }, '⋮') : null,
             React.createElement("div", { style: wide ? { flex: 1, minWidth: 0 } : undefined },
                 React.createElement(QwQuestionCard, { mode: mode, interactive: isExam || isPractice || isBrowse, 
                     /**

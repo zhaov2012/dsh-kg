@@ -156,8 +156,13 @@ export function Card({ title, children }) {
 }
 // Normalize NBSP/full-width blank runs left from stripped <u> underline blanks so stems
 // never show huge gaps or line-break before "%". Pure display-layer cleanup (DB untouched).
+// Decode common HTML entities left in source stems/analyses (&lt; &gt; &amp; etc.)
+// in ONE pass so "&amp;lt;" never double-decodes. Rendered as React text nodes (never innerHTML).
+export function kgDecodeEntities(raw) {
+    return String(raw == null ? '' : raw).replace(/&(?:lt|#60);/gi, '<').replace(/&(?:gt|#62);/gi, '>').replace(/&(?:quot|#34);/gi, '"').replace(/&(?:apos|#39);/gi, "'").replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&');
+}
 export function kgCleanRichTextSpaces(raw) {
-    let s = String(raw == null ? '' : raw);
+    let s = kgDecodeEntities(raw);
     s = s.replace(/（[ \u00a0\u3000]{2,}）|\([ \u00a0\u3000]{2,}\)/g, m => (m[0] === '（' ? '（　）' : '( )'));
     s = s.replace(/\u00a0\u00a0+/g, '______');
     s = s.replace(/\u3000\u3000+/g, '______');
@@ -166,11 +171,114 @@ export function kgCleanRichTextSpaces(raw) {
     s = s.replace(/\n[ ]+/g, '\n');
     return s;
 }
-export function RichText({ text: rawText, fontSize, maxHeight }) {
+/**
+ * Insert line breaks before enumerated sub-items inside a stem/material so
+ * ①…②…③… and (1)(2)(3) render one per line like a printed exam paper.
+ * Enumerated references ("①、②和③", "①组…②组") never split.
+ */
+export function splitStemItems(raw) {
+    let s = String(raw == null ? '' : raw);
+    if (!s)
+        return s;
+    const isCircPre = (prev) => prev === '' || /[\n\r：:；;。]/.test(prev);
+    const circ = [];
+    for (const m of s.matchAll(/[①-⑩]/g)) {
+        const i = m.index;
+        const prev = i > 0 ? s[i - 1] : '';
+        const next = s[i + m[0].length] || '';
+        if (next === '、' || next === '和' || next === '与' || next === '或')
+            continue;
+        if (isCircPre(prev))
+            circ.push(i);
+    }
+    const paren = [];
+    for (const m of s.matchAll(/[（(]([1-9])[）)](?![\d.])/g)) {
+        const i = m.index;
+        const prev = i > 0 ? s[i - 1] : '';
+        if (prev === '' || /[\n\r：:；;。.]/.test(prev))
+            paren.push(i);
+    }
+    const breaks = new Set();
+    if (circ.length >= 2)
+        circ.forEach((i) => breaks.add(i));
+    if (paren.length >= 2)
+        paren.forEach((i) => breaks.add(i));
+    if (!breaks.size)
+        return s;
+    const sorted = [...breaks].sort((a, b) => b - a);
+    for (const i of sorted) {
+        let head = s.slice(0, i).replace(/[ \t]+$/g, '');
+        if (/[，,；;]$/.test(head))
+            head = head.slice(0, -1);
+        if (!/\n$/.test(head))
+            s = head + '\n' + s.slice(i);
+        else
+            s = head + s.slice(i);
+    }
+    return s;
+}
+const KG_FORMULA_BASELINE_CACHE = new Map();
+// Measure the main glyph baseline of a formula webp from its alpha channel so the
+// transparent bottom padding (and parens/descenders) never push numbers up above text baseline.
+function kgMeasureFormulaBaseline(img) {
+    try {
+        const key = img.currentSrc || img.src || '';
+        if (!key) return null;
+        if (KG_FORMULA_BASELINE_CACHE.has(key))
+            return KG_FORMULA_BASELINE_CACHE.get(key);
+        const nw = img.naturalWidth, nh = img.naturalHeight;
+        if (!nw || !nh || typeof document === 'undefined')
+            return null;
+        const c = document.createElement('canvas');
+        c.width = nw;
+        c.height = nh;
+        const ctx = c.getContext('2d');
+        if (!ctx)
+            return null;
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, nw, nh).data;
+        const rowCounts = new Array(nh).fill(0);
+        let maxRow = 0;
+        for (let y = 0; y < nh; y++) {
+            let cnt = 0;
+            for (let x = 0; x < nw; x++) {
+                if (data[(y * nw + x) * 4 + 3] > 40)
+                    cnt++;
+            }
+            rowCounts[y] = cnt;
+            if (cnt > maxRow) maxRow = cnt;
+        }
+        let res = { shiftRatio: 0, nh };
+        if (maxRow > 0) {
+            const thresh = maxRow * 0.35;
+            let mainBottom = 0;
+            for (let y = nh - 1; y >= 0; y--) {
+                if (rowCounts[y] >= thresh) { mainBottom = y + 1; break; }
+            }
+            res = { shiftRatio: Math.max(0, (nh - mainBottom) / nh), nh };
+        }
+        KG_FORMULA_BASELINE_CACHE.set(key, res);
+        return res;
+    } catch {
+        return null;
+    }
+}
+function kgApplyFormulaBaseline(el) {
+    if (!el)
+        return;
+    const m = kgMeasureFormulaBaseline(el);
+    if (!m)
+        return;
+    const renderedH = (el.getBoundingClientRect && el.getBoundingClientRect().height) || el.height || m.nh;
+    const shift = (m.shiftRatio * renderedH).toFixed(2);
+    el.style.verticalAlign = (-Number(shift)) + 'px';
+}
+export function RichText({ text: rawText, fontSize, maxHeight, splitItems }) {
     const [zoom, setZoom] = React.useState(null);
     const toImgUrl = (u) => /^kgimg:\/\//.test(u) ? MOUNT_PATH + '/api/kg-img?p=' + encodeURIComponent(u.replace(/^kgimg:\/\//, '')) : u;
     const src = String(rawText || '');
-    const withImgs = kgCleanRichTextSpaces(src).replace(/【图:kgimg:\/\/([^\]】]+)】/g, (_f, rel) => `![](kgimg://${rel})`);
+    const cleaned = splitItems ? splitStemItems(kgCleanRichTextSpaces(src)) : kgCleanRichTextSpaces(src);
+    const withImgs = cleaned.replace(/【图:kgimg:\/\/([^\]】]+)】/g, (_f, rel) => `![](kgimg://${rel})`);
     const parts = [];
     const re = /!\[([^\]]*)\]\(([^)]+)\)/g;
     let last = 0, m, n = 0;
@@ -193,9 +301,12 @@ export function RichText({ text: rawText, fontSize, maxHeight }) {
     return (React.createElement(React.Fragment, null,
         React.createElement("div", { style: { fontSize: fontSize || 12.5, lineHeight: 1.85, maxHeight: mh || 'none', overflowY: mh ? 'auto' : 'visible' } }, parts.map(pt => pt.t === 'img'
         ? React.createElement("img", { key: pt.k, src: toImgUrl(pt.src), alt: pt.alt || (/公式图\//.test(pt.src) ? '公式' : '题目配图'), loading: "lazy",
-            onClick: (e) => { e.stopPropagation(); setZoom({ url: toImgUrl(pt.src), alt: pt.alt }); }, title: /公式图\//.test(pt.src) ? undefined : '点击放大查看',
+            'data-kg-formula': /公式图\//.test(pt.src) ? '1' : undefined,
+            onLoad: (e) => { if (/公式图\//.test(pt.src)) kgApplyFormulaBaseline(e.target); },
+            ref: (el) => { if (el && /公式图\//.test(pt.src) && el.complete && el.naturalWidth) kgApplyFormulaBaseline(el); },
+            onClick: /公式图\//.test(pt.src) ? (e) => { e.stopPropagation(); } : (e) => { e.stopPropagation(); setZoom({ url: toImgUrl(pt.src), alt: pt.alt }); }, title: /公式图\//.test(pt.src) ? undefined : '点击放大查看',
             style: /公式图\//.test(pt.src)
-                ? { maxHeight: '1.5em', height: 'auto', width: 'auto', maxWidth: '95%', display: 'inline-block', verticalAlign: 'baseline', margin: '0 1px', borderRadius: 2, cursor: 'default' }
+                ? { maxHeight: '1.45em', height: 'auto', width: 'auto', maxWidth: '95%', display: 'inline-block', verticalAlign: '-0.2em', margin: '0 1px', borderRadius: 2, cursor: 'default' }
                 : { maxWidth: '100%', maxHeight: 320, display: 'block', margin: '10px 0', borderRadius: 8, border: '1px solid rgba(148,163,184,.25)', cursor: 'zoom-in' }, onError: (e) => { if (e && e.target) {
                 e.target.style.display = 'none';
                 if (e.target.parentNode && !e.target.parentNode.querySelector('.kg-img-fallback')) { const hint = document.createElement('span'); hint.className = 'kg-img-fallback'; hint.style.cssText = 'display:inline-block;margin:6px 0;padding:6px 10px;border-radius:8px;background:rgba(245,158,11,.1);border:1px dashed rgba(245,158,11,.45);color:#b45309;font-size:11.5px'; hint.textContent = '⚠ 配图加载失败，可到真题卷查看原卷'; e.target.parentNode.appendChild(hint); }
@@ -258,8 +369,7 @@ export function OptionRow({ label, text, state, onClick, disabled }) {
     const st = optionStyle(state);
     // cycle-22：选项可携带配图占位（资料分析公式图/数学运算图/判断推理选项图）——
     // 含 kgimg:// 占位的选项文本走 RichText 渲染出图，纯文本走原链路（零变化）。
-    const hasImg = typeof text === 'string' && text.includes('kgimg://');
-    const body = hasImg ? h(RichText, { text, fontSize: 13 }) : text;
+    const body = h(RichText, { text: kgDecodeEntities(text), fontSize: 13 });
     return h('div', {
         style: { display: 'flex', gap: 10, alignItems: 'flex-start', padding: '10px 12px', border: '2px solid ' + st.border, background: st.bg, borderRadius: 10, marginTop: 8, cursor: disabled ? 'default' : 'pointer', fontSize: 13, lineHeight: 1.6 },
         onClick: disabled ? undefined : onClick,
@@ -274,11 +384,133 @@ export const DIM_META = {
     pitfalls: { icon: '⚠️', title: '易错点', color: '#ef4444', border: '#ef4444' },
     mother: { icon: '🧩', title: '母题思维', color: '#8b5cf6', border: '#8b5cf6' },
 };
+/**
+ * Split an analysis into intro / per-option / summary-tail segments so A/B/C/D each get
+ * their own line. Conservative: requires >=2 distinct option heads at sentence/clause
+ * boundaries, so inline mentions like "只有A项符合" never trigger a split.
+ */
+// Bare letters never treat "、" as a head separator (that misread "B、C两项" as option B).
+const KG_ANALYSIS_SEP_RE = /(?:^|\n+|(?:[。；;！？!?][”’"'』】）)\]]*)\s*|[”’"'』】](?=\s*[A-D](?:项|[:：．.]|正确|错误))|[，,]\s*(?=[A-D](?:[、,，]\s*[A-D]){1,3}\s*(?:两|三|四)?项|[A-D](?:项|[:：．.]|正确|错误)))/;
+const KG_ANALYSIS_HEAD_SRC = '(?:【([A-D])】|[（(]([A-D])[）)]|([A-D](?:[、,，]\\s*[A-D]){1,3}\\s*(?:两|三|四)?项)(?=[\\s:：,，．.正确错误])|([A-D])(?:项|(?=\\s*[:：．.])|(?=\\s*(?:正确|错误|表述|说法|当选|符合|不符))))([\\s:：,，．.]*)';
+const KG_ANALYSIS_HEAD_RE = new RegExp(KG_ANALYSIS_HEAD_SRC);
+const KG_ANALYSIS_HEAD_TAIL_RE = new RegExp(KG_ANALYSIS_HEAD_SRC + '$');
+export function splitAnalysisOptions(text) {
+    const raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n').trim();
+    if (!raw)
+        return [];
+    const re = new RegExp(KG_ANALYSIS_SEP_RE.source + KG_ANALYSIS_HEAD_SRC, 'g');
+    const marks = [];
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+        let letter = '';
+        const group = !!m[3];
+        if (m[1]) { letter = m[1]; }
+        else if (m[2]) { letter = m[2]; }
+        else if (m[3]) { letter = m[3].replace(/[^A-D]/g, '').slice(0, 4); }
+        else if (m[4]) { letter = m[4]; }
+        if (!letter)
+            continue;
+        const rel = group ? m[0].indexOf(m[3]) : m[0].search(KG_ANALYSIS_HEAD_RE);
+        const hs = m.index + (rel >= 0 ? rel : 0);
+        marks.push({ letter, headStart: hs, group, sortKey: letter.charCodeAt(0) });
+    }
+    if (marks.length < 2 || new Set(marks.map((x) => x.letter)).size < 2)
+        return [{ type: 'plain', text: raw }];
+    const segs = [];
+    let cursor = 0;
+    const usedLetters = new Set();
+    for (let i = 0; i < marks.length; i++) {
+        const mk = marks[i];
+        if (mk.headStart < cursor)
+            continue;
+        // Skip repeated mentions of an option letter that already owns a block.
+        const letters = mk.letter.split('');
+        if (!mk.group && letters.some((L) => usedLetters.has(L)))
+            continue;
+        letters.forEach((L) => usedLetters.add(L));
+        if (mk.headStart > cursor) {
+            const chunk = raw.slice(cursor, mk.headStart).replace(/[\n\s；;，,]+$/g, '').trim();
+            if (chunk)
+                segs.push({ type: i === 0 ? 'intro' : 'plain', text: chunk });
+        }
+        let nextIdx = i + 1;
+        while (nextIdx < marks.length && marks[nextIdx].headStart <= cursor) nextIdx++;
+        const nextStart = nextIdx < marks.length ? marks[nextIdx].headStart : raw.length;
+        let body = raw.slice(mk.headStart, nextStart).trim();
+        let tailText = null;
+        const tRe = /(?:\n+|(?<=[。！？!?；;”’"）】]\s*))((?:本题(?:为)?选非题[，,]?\s*)?(?:故)?正确答案(?:为|是)[:：]?[A-D]+[。！!]?\s*|【文段出处】[^\n]*)/g;
+        let tMatch;
+        while ((tMatch = tRe.exec(body)) !== null) {
+            if (tMatch.index >= 4)
+                tailText = tMatch[1].trim();
+        }
+        if (tailText)
+            body = body.slice(0, body.lastIndexOf(tailText));
+        if (!mk.group)
+            body = body.replace(/^(?:【[A-D]】|[（(][A-D][）)]|[A-D](?:项)?)\s*[:：、．.]?\s*/, '').trim();
+        else {
+            const stripped = body.replace(/^[A-D][、,，][A-D](?:[、,，][A-D])?(?:两|三|四)?项\s*/, '').trim();
+            if (stripped) body = stripped;
+        }
+        body = body.replace(/[\s；;，,]+$/g, '').trim();
+        if (body)
+            segs.push({ type: 'opt', letter: mk.letter, sortKey: mk.sortKey, text: body });
+        if (tailText)
+            segs.push({ type: 'tail', text: tailText });
+        cursor = nextStart;
+    }
+    if (cursor < raw.length) {
+        const tail = raw.slice(cursor).trim();
+        if (tail)
+            segs.push({ type: 'tail', text: tail });
+    }
+    const merged = [];
+    for (const s of segs) {
+        const prev = merged[merged.length - 1];
+        if (prev && prev.type === s.type && (s.type === 'tail' || s.type === 'plain'))
+            prev.text += '\n' + s.text;
+        else
+            merged.push(Object.assign({}, s));
+    }
+    // Sort contiguous runs of option blocks alphabetically (A before B) without crossing prose.
+    for (let i = 0; i < merged.length;) {
+        if (merged[i].type !== 'opt') { i++; continue; }
+        let j = i;
+        while (j < merged.length && merged[j].type === 'opt') j++;
+        const run = merged.slice(i, j).sort((a, b) => (a.sortKey || 0) - (b.sortKey || 0));
+        for (let k = i; k < j; k++) merged[k] = run[k - i];
+        i = j;
+    }
+    return merged.length ? merged : [{ type: 'plain', text: raw }];
+}
+/** Analysis renderer: one row per option letter when per-option structure is detected. */
+export function AnalysisRichText({ text, fontSize = 13 }) {
+    const segs = splitAnalysisOptions(text);
+    if (segs.length === 1 && segs[0].type === 'plain')
+        return h(RichText, { text, fontSize });
+    return h('div', { className: 'kg-analysis-segs' }, segs.map((s, i) => {
+        if (s.type === 'opt') {
+            const verdictText = s.text.slice(0, 14);
+            const isGood = /正确|当选|符合(?!题意的是错误)/.test(verdictText) && !/错误|不符/.test(verdictText);
+            const isBad = /错误|不符/.test(verdictText);
+            const badgeBg = isGood ? 'rgba(16,185,129,.16)' : isBad ? 'rgba(148,163,184,.2)' : 'rgba(99,102,241,.14)';
+            const badgeColor = isGood ? '#059669' : isBad ? '#64748b' : '#4f46e5';
+            return h('div', { key: i, 'data-kg-opt-seg': s.letter, style: { display: 'flex', alignItems: 'flex-start', gap: 9, marginTop: i === 0 ? 0 : 6, padding: '7px 10px', background: isGood ? 'rgba(16,185,129,.05)' : 'rgba(148,163,184,.06)', borderRadius: 8, lineHeight: 1.75 } },
+                h('span', { style: { flexShrink: 0, minWidth: 24, height: 24, padding: '0 5px', borderRadius: 7, background: badgeBg, color: badgeColor, fontWeight: 800, fontSize: 12.5, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } }, s.letter),
+                h('div', { style: { flex: 1, minWidth: 0 } }, h(RichText, { text: s.text, fontSize })));
+        }
+        if (s.type === 'tail') {
+            const isAns = /正确答案/.test(s.text);
+            return h('div', { key: i, className: 'kg-analysis-tail', style: { marginTop: 8, padding: '2px 2px 0', fontWeight: isAns ? 700 : 400, fontSize: isAns ? fontSize : fontSize - 1, color: isAns ? '#059669' : '#64748b' } }, h(RichText, { text: s.text, fontSize: isAns ? fontSize : fontSize - 1 }));
+        }
+        return h('div', { key: i, style: { marginTop: i === 0 ? 0 : 7, lineHeight: 1.75 } }, h(RichText, { text: s.text, fontSize }));
+    }));
+}
 export function DimBlock({ kind, text }) {
     const m = DIM_META[kind];
     if (!m || !text)
         return null;
-    return h('div', { style: { marginBottom: 10, padding: 12, background: 'rgba(148,163,184,.07)', borderRadius: 10, borderLeft: '3px solid ' + m.border } }, h('div', { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: m.color } }, m.icon + ' ' + m.title), h(RichText, { text }));
+    return h('div', { style: { marginBottom: 10, padding: 12, background: 'rgba(148,163,184,.07)', borderRadius: 10, borderLeft: '3px solid ' + m.border } }, h('div', { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: m.color } }, m.icon + ' ' + m.title), kind === 'analysis' ? h(AnalysisRichText, { text, fontSize: 13 }) : h(RichText, { text }));
 }
 /** 标签行 */
 export function TagRow({ items }) {

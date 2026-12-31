@@ -21,7 +21,7 @@ export const pageRank = kernelPageRank;
  */
 // ── 能力清单（与 index.js / client.js / ui 实际注册保持同步）──
 export const CAPABILITIES = {
-    plugin: { id: 'kg', name: 'dsh-kg', version: '1.0.16', mode: 'offline-first' },
+    plugin: { id: 'kg', name: 'dsh-kg', version: '1.0.17', mode: 'offline-first' },
     // 宿主 UI 双入口（client 半注册；图谱与可观测面板消费此声明）
     entries: [
         { id: 'panel', kind: 'left-immersive', slots: ['sidebar.panellist', 'main'], desc: '左栏图标 + 中央全屏原生面板（同源路由渲染）' },
@@ -96,6 +96,8 @@ export const CAPABILITIES = {
         { method: 'GET', path: '/api/img-search/models', label: '图像搜题·provider清单', consumers: ['ui:pool'], desc: '?method=POST {provider} → 模型清单；返回宿主已注册 provider（无模型则诚实降级）' },
         { method: 'POST', path: '/api/img-search/analyze', label: '图像搜题·结构化抽取', consumers: ['ui:pool'], desc: '{image(base64),mediaType,kind,provider,model} → attachments 持久化 + llm 抽取题干/图表数据/图形特征' },
         { method: 'POST', path: '/api/img-search/match', label: '图像搜题·原题匹配', consumers: ['ui:pool'], desc: '{extraction,limit,provider} → 复用统一检索层跨源匹配 → {hits(含canonicalId),groups}' },
+        { method: 'GET', path: '/api/ai-tutor/models', label: 'AI答疑·provider清单', consumers: ['ui:practice', 'ui:pool'], desc: '?method=POST {provider} → 该 provider 的模型清单' },
+        { method: 'POST', path: '/api/ai-tutor/chat', label: 'AI答疑·对话', consumers: ['ui:practice', 'ui:pool'], desc: '{provider,model,messages,context} → 结合当前题目上下文的多轮讲解' },
         // cycle-13：专题枢纽方法论分区消费（ui:topics）——声明口径与实际消费方一致
         { path: '/api/method', label: '方法论', consumers: ['ui:method', 'ui:topics', 'tool:kaogong_ai_tutor', 'tool:kaogong_ai_shenlun'] },
         { path: '/api/methods', label: '方法论目录', consumers: ['ui:method', 'ui:topics'] },

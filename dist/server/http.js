@@ -58,6 +58,7 @@ import { upsertWrongEntry } from './reviewStore.js';
 import { createSearchRegistry } from './searchRegistry.js';
 // 阶段 4（issue #4 图片搜题）：图片识别域（AI 能力经 options.aiBridge 注入，零宿主包依赖）
 import { makeImageSearchApi } from './imageSearchApi.js';
+import { makeAiTutorApi } from './aiTutorApi.js';
 import { gateApiRequest, filterTrialQuestions, getLicenseState, buildLicensePublicStatus, activateWithCode, recordTrialCheck, isRepoOperationBlocked, drawTrialQuestions, isTrialPackQuestion, getTrialPack, signUnlockCodeLocal } from './license.js';
 /** T-022：Object.entries 在动态对象上会退化为 unknown，统一走此辅助保持 any 语义 */
 const entries = (o) => Object.entries(o || {});
@@ -569,8 +570,9 @@ function registerApiDomains() {
         name: 'imgsearch',
         handle: (p, q, b, m, ws) => makeImageSearchApi(aiBridge, {
             search: (query, opts) => domains.searchRegistry.searchMany(opts.provider ? [opts.provider] : [], query, { limit: opts.limit, ws: opts.ws || ws }),
-        }).handle(p, q, b, m, ws),
-    });
+            }).handle(p, q, b, m, ws),
+    },
+        { name: 'aiTutor', handle: (p, q, b, m) => makeAiTutorApi(aiBridge).handle(p, q, b, m) });
 }
 async function handleApi(path, params, post, method, wsRaw, port) {
     // License endpoints (always public: status + activation)

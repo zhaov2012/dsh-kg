@@ -133,5 +133,20 @@ export function createAiBridge(ctx) {
             });
             return await collectText(stream);
         },
+        async chat(opts) {
+            const msgs = (Array.isArray(opts.messages) ? opts.messages : []).map((m) => ({
+                role: m.role === 'assistant' ? 'assistant' : 'user',
+                content: [{ type: 'text', text: String(m.content || '') }],
+            }));
+            const stream = llm.stream({
+                provider: opts.provider,
+                model: opts.model,
+                system: String(opts.system || ''),
+                messages: msgs,
+                maxTokens: opts.maxTokens || 1800,
+                temperature: opts.temperature == null ? 0.3 : opts.temperature,
+            });
+            return await collectText(stream);
+        },
     };
 }

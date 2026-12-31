@@ -36,7 +36,7 @@ export async function kgSubmitBlank(api, q) {
         return null;
     }
 }
-import { React, entries, Stat, Bar, Card, RichText, KV_TAG, KV_BTN, SourceBadge, KgLoad, KgErr, KgChips, KgEmpty, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters } from '../ui-kit.js';
+import { React, entries, Stat, Bar, Card, RichText, AnalysisRichText, KV_TAG, KV_BTN, SourceBadge, KgLoad, KgErr, KgChips, KgEmpty, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters } from '../ui-kit.js';
 // cycle-25：题目七段渲染接入统一组件域 question-kit（组装器 + QwZoomHost 图片放大宿主）
 import { QwZoomHost, QwPaperMode } from '../question/question-kit.js';
 /* ════════════ cycle-15 专项刷题记忆（/api/memory · 按工作区命名空间隔离）════════════
@@ -307,6 +307,29 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     const posNo = pos + 1;
     const sel = answers[posNo] != null ? answers[posNo] : (drafts[posNo] || null);
     const result = results[posNo] || null;
+    // Publish current practice question context so the floating AI tutor can reference it automatically.
+    React.useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        if (!q || !module || mixActive && !paper.length) {
+            window.__kgCurrentQuestion = null;
+            try { window.dispatchEvent(new CustomEvent('kg-context-change')); } catch {}
+            return undefined;
+        }
+        const opts = kgOptionsOf(q.options);
+        const ctxData = {
+            stem: String(q.stem || ''),
+            options: opts && typeof opts === 'object' ? Object.keys(opts).sort().map((k) => k + '. ' + String(opts[k] || '')) : [],
+            answer: String(result ? (result.correctAnswer || result.answer || q.correctAnswer || q.answer || '') : (q.correctAnswer || q.answer || '')),
+            userAnswer: String(sel || ''),
+            analysis: String(q.analysis || ''),
+            material: String(q.groupMaterial || q.material || ''),
+            module: String(q.module || module || ''),
+            index: posNo,
+        };
+        window.__kgCurrentQuestion = ctxData;
+        try { window.dispatchEvent(new CustomEvent('kg-context-change')); } catch {}
+        return undefined;
+    }, [q, posNo, result, sel, module]);
     // 本次统计从已提交答案/判分结果派生：重答不重复计数，超时补判的未答题计入已答但不计对
     const stat = { done: Object.keys(answers).filter((k) => answers[k] != null).length, right: Object.values(results).filter((r) => r && r.isCorrect).length };
     const loadPaper = (list, timer) => {
@@ -685,7 +708,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
         setTimeUp(!!snap.timeUp);
         snapLastSaveRef.current = 0;
         flushPendingRef.current = true;
-        setResumeTip('已恢复上次练习进度：共 ' + list.length + ' 题，已答 ' + Object.keys(a).length + ' 题，当前第 ' + (p0 + 1) + ' 题');
+        setResumeTip('restored');
         return true;
     }, [api]);
     const writeSnapRef = React.useRef(writeSnap);
@@ -908,7 +931,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     if (!module) {
         return (React.createElement("div", null,
                         resumeTip ? React.createElement("div", { "data-kg-resume-tip": "1", style: { margin: '0 0 10px', padding: '8px 12px', borderRadius: 10, background: '#ecfdf5', color: '#047857', fontSize: 12.5, fontWeight: 600, display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-                React.createElement("span", null, '✅ ' + resumeTip),
+                React.createElement("span", null, '✅ 已恢复上次练习进度：共 ' + paper.length + ' 题，已答 ' + Object.keys(answers || {}).filter((k) => answers[k] != null).length + ' 题'),
                 React.createElement("button", { style: { border: 0, background: 'transparent', cursor: 'pointer', color: '#047857' }, onClick: () => setResumeTip('') }, '×')) : null,
             (!initialModule && memLoaded && memData && !memOff && (hasSessionResume(memData) || memData.question))
                 ? React.createElement(KgMemBanner, { key: 'kgmem-practice', data: memData, text: resumeBannerText(memData), onResume: async () => {
@@ -1009,7 +1032,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     // kg-UI-09：题目区不再被 780px 限宽压窄（用户报「显示面积太窄」）
     return (React.createElement("div", { style: { maxWidth: 1180 } },
             resumeTip ? React.createElement("div", { "data-kg-resume-tip": "1", style: { margin: "0 0 10px", padding: "8px 12px", borderRadius: 10, background: "#ecfdf5", color: "#047857", fontSize: 12.5, fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                React.createElement("span", null, "✅ " + resumeTip),
+                React.createElement("span", null, "✅ 已恢复上次练习进度：共 " + paper.length + " 题，已答 " + Object.keys(answers || {}).filter((k) => answers[k] != null).length + " 题"),
                 React.createElement("button", { style: { border: 0, background: "transparent", cursor: "pointer", color: "#047857" }, onClick: () => setResumeTip("") }, "×")) : null,
         React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
             React.createElement("button", { style: KV_BTN, onClick: () => { setMixActive(false); setModule(''); } }, '← 模块'),
@@ -1278,7 +1301,7 @@ export function NativeWrongbookView({ api, onGoPractice }) {
                     return ks.length ? React.createElement("div", { style: { marginBottom: 8 } }, ks.map((k) => React.createElement("div", { key: k, style: { padding: '3px 0' } }, React.createElement("b", null, k + '. '), React.createElement(RichText, { text: opts[k] })))) : null;
                 })(),
                 w.correctAnswer ? React.createElement("div", { style: { color: '#059669', fontWeight: 700, marginBottom: 6 } }, '正确答案：' + String(w.correctAnswer).split('').join('、')) : null,
-                w.analysis ? React.createElement(RichText, { text: w.analysis, fontSize: 12.5 }) : null,
+                w.analysis ? React.createElement(AnalysisRichText, { text: w.analysis, fontSize: 12.5 }) : null,
                 React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' } },
                     onGoPractice && w.module ? React.createElement("button", { style: KV_BTN, onClick: () => onGoPractice({ module: w.module }) }, '✏️ 练此模块') : null,
                     w.canonicalId && onGoPractice ? React.createElement("button", { style: KV_BTN, onClick: () => onGoPractice({ questionId: w.canonicalId }) }, '🎯 重答本题') : null,

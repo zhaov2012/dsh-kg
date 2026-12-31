@@ -207,8 +207,13 @@ function Card({ title, children }) {
 }
 // Normalize NBSP/full-width blank runs left from stripped <u> underline blanks so stems
 // never show huge gaps or line-break before "%". Pure display-layer cleanup (DB untouched).
+// Decode common HTML entities left in source stems/analyses (&lt; &gt; &amp; etc.)
+// in ONE pass so "&amp;lt;" never double-decodes. Rendered as React text nodes (never innerHTML).
+function kgDecodeEntities(raw) {
+    return String(raw == null ? '' : raw).replace(/&(?:lt|#60);/gi, '<').replace(/&(?:gt|#62);/gi, '>').replace(/&(?:quot|#34);/gi, '"').replace(/&(?:apos|#39);/gi, "'").replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&');
+}
 function kgCleanRichTextSpaces(raw) {
-    let s = String(raw == null ? '' : raw);
+    let s = kgDecodeEntities(raw);
     s = s.replace(/（[ \u00a0\u3000]{2,}）|\([ \u00a0\u3000]{2,}\)/g, m => (m[0] === '（' ? '（　）' : '( )'));
     s = s.replace(/\u00a0\u00a0+/g, '______');
     s = s.replace(/\u3000\u3000+/g, '______');
@@ -217,11 +222,114 @@ function kgCleanRichTextSpaces(raw) {
     s = s.replace(/\n[ ]+/g, '\n');
     return s;
 }
-function RichText({ text: rawText, fontSize, maxHeight }) {
+/**
+ * Insert line breaks before enumerated sub-items inside a stem/material so
+ * ①…②…③… and (1)(2)(3) render one per line like a printed exam paper.
+ * Enumerated references ("①、②和③", "①组…②组") never split.
+ */
+function splitStemItems(raw) {
+    let s = String(raw == null ? '' : raw);
+    if (!s)
+        return s;
+    const isCircPre = (prev) => prev === '' || /[\n\r：:；;。]/.test(prev);
+    const circ = [];
+    for (const m of s.matchAll(/[①-⑩]/g)) {
+        const i = m.index;
+        const prev = i > 0 ? s[i - 1] : '';
+        const next = s[i + m[0].length] || '';
+        if (next === '、' || next === '和' || next === '与' || next === '或')
+            continue;
+        if (isCircPre(prev))
+            circ.push(i);
+    }
+    const paren = [];
+    for (const m of s.matchAll(/[（(]([1-9])[）)](?![\d.])/g)) {
+        const i = m.index;
+        const prev = i > 0 ? s[i - 1] : '';
+        if (prev === '' || /[\n\r：:；;。.]/.test(prev))
+            paren.push(i);
+    }
+    const breaks = new Set();
+    if (circ.length >= 2)
+        circ.forEach((i) => breaks.add(i));
+    if (paren.length >= 2)
+        paren.forEach((i) => breaks.add(i));
+    if (!breaks.size)
+        return s;
+    const sorted = [...breaks].sort((a, b) => b - a);
+    for (const i of sorted) {
+        let head = s.slice(0, i).replace(/[ \t]+$/g, '');
+        if (/[，,；;]$/.test(head))
+            head = head.slice(0, -1);
+        if (!/\n$/.test(head))
+            s = head + '\n' + s.slice(i);
+        else
+            s = head + s.slice(i);
+    }
+    return s;
+}
+const KG_FORMULA_BASELINE_CACHE = new Map();
+// Measure the main glyph baseline of a formula webp from its alpha channel so the
+// transparent bottom padding (and parens/descenders) never push numbers up above text baseline.
+function kgMeasureFormulaBaseline(img) {
+    try {
+        const key = img.currentSrc || img.src || '';
+        if (!key) return null;
+        if (KG_FORMULA_BASELINE_CACHE.has(key))
+            return KG_FORMULA_BASELINE_CACHE.get(key);
+        const nw = img.naturalWidth, nh = img.naturalHeight;
+        if (!nw || !nh || typeof document === 'undefined')
+            return null;
+        const c = document.createElement('canvas');
+        c.width = nw;
+        c.height = nh;
+        const ctx = c.getContext('2d');
+        if (!ctx)
+            return null;
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, nw, nh).data;
+        const rowCounts = new Array(nh).fill(0);
+        let maxRow = 0;
+        for (let y = 0; y < nh; y++) {
+            let cnt = 0;
+            for (let x = 0; x < nw; x++) {
+                if (data[(y * nw + x) * 4 + 3] > 40)
+                    cnt++;
+            }
+            rowCounts[y] = cnt;
+            if (cnt > maxRow) maxRow = cnt;
+        }
+        let res = { shiftRatio: 0, nh };
+        if (maxRow > 0) {
+            const thresh = maxRow * 0.35;
+            let mainBottom = 0;
+            for (let y = nh - 1; y >= 0; y--) {
+                if (rowCounts[y] >= thresh) { mainBottom = y + 1; break; }
+            }
+            res = { shiftRatio: Math.max(0, (nh - mainBottom) / nh), nh };
+        }
+        KG_FORMULA_BASELINE_CACHE.set(key, res);
+        return res;
+    } catch {
+        return null;
+    }
+}
+function kgApplyFormulaBaseline(el) {
+    if (!el)
+        return;
+    const m = kgMeasureFormulaBaseline(el);
+    if (!m)
+        return;
+    const renderedH = (el.getBoundingClientRect && el.getBoundingClientRect().height) || el.height || m.nh;
+    const shift = (m.shiftRatio * renderedH).toFixed(2);
+    el.style.verticalAlign = (-Number(shift)) + 'px';
+}
+function RichText({ text: rawText, fontSize, maxHeight, splitItems }) {
     const [zoom, setZoom] = React.useState(null);
     const toImgUrl = (u) => /^kgimg:\/\//.test(u) ? MOUNT_PATH + '/api/kg-img?p=' + encodeURIComponent(u.replace(/^kgimg:\/\//, '')) : u;
     const src = String(rawText || '');
-    const withImgs = kgCleanRichTextSpaces(src).replace(/【图:kgimg:\/\/([^\]】]+)】/g, (_f, rel) => `![](kgimg://${rel})`);
+    const cleaned = splitItems ? splitStemItems(kgCleanRichTextSpaces(src)) : kgCleanRichTextSpaces(src);
+    const withImgs = cleaned.replace(/【图:kgimg:\/\/([^\]】]+)】/g, (_f, rel) => `![](kgimg://${rel})`);
     const parts = [];
     const re = /!\[([^\]]*)\]\(([^)]+)\)/g;
     let last = 0, m, n = 0;
@@ -244,9 +352,12 @@ function RichText({ text: rawText, fontSize, maxHeight }) {
     return (React.createElement(React.Fragment, null,
         React.createElement("div", { style: { fontSize: fontSize || 12.5, lineHeight: 1.85, maxHeight: mh || 'none', overflowY: mh ? 'auto' : 'visible' } }, parts.map(pt => pt.t === 'img'
         ? React.createElement("img", { key: pt.k, src: toImgUrl(pt.src), alt: pt.alt || (/公式图\//.test(pt.src) ? '公式' : '题目配图'), loading: "lazy",
-            onClick: (e) => { e.stopPropagation(); setZoom({ url: toImgUrl(pt.src), alt: pt.alt }); }, title: /公式图\//.test(pt.src) ? undefined : '点击放大查看',
+            'data-kg-formula': /公式图\//.test(pt.src) ? '1' : undefined,
+            onLoad: (e) => { if (/公式图\//.test(pt.src)) kgApplyFormulaBaseline(e.target); },
+            ref: (el) => { if (el && /公式图\//.test(pt.src) && el.complete && el.naturalWidth) kgApplyFormulaBaseline(el); },
+            onClick: /公式图\//.test(pt.src) ? (e) => { e.stopPropagation(); } : (e) => { e.stopPropagation(); setZoom({ url: toImgUrl(pt.src), alt: pt.alt }); }, title: /公式图\//.test(pt.src) ? undefined : '点击放大查看',
             style: /公式图\//.test(pt.src)
-                ? { maxHeight: '1.5em', height: 'auto', width: 'auto', maxWidth: '95%', display: 'inline-block', verticalAlign: 'baseline', margin: '0 1px', borderRadius: 2, cursor: 'default' }
+                ? { maxHeight: '1.45em', height: 'auto', width: 'auto', maxWidth: '95%', display: 'inline-block', verticalAlign: '-0.2em', margin: '0 1px', borderRadius: 2, cursor: 'default' }
                 : { maxWidth: '100%', maxHeight: 320, display: 'block', margin: '10px 0', borderRadius: 8, border: '1px solid rgba(148,163,184,.25)', cursor: 'zoom-in' }, onError: (e) => { if (e && e.target) {
                 e.target.style.display = 'none';
                 if (e.target.parentNode && !e.target.parentNode.querySelector('.kg-img-fallback')) { const hint = document.createElement('span'); hint.className = 'kg-img-fallback'; hint.style.cssText = 'display:inline-block;margin:6px 0;padding:6px 10px;border-radius:8px;background:rgba(245,158,11,.1);border:1px dashed rgba(245,158,11,.45);color:#b45309;font-size:11.5px'; hint.textContent = '⚠ 配图加载失败，可到真题卷查看原卷'; e.target.parentNode.appendChild(hint); }
@@ -309,8 +420,7 @@ function OptionRow({ label, text, state, onClick, disabled }) {
     const st = optionStyle(state);
     // cycle-22：选项可携带配图占位（资料分析公式图/数学运算图/判断推理选项图）——
     // 含 kgimg:// 占位的选项文本走 RichText 渲染出图，纯文本走原链路（零变化）。
-    const hasImg = typeof text === 'string' && text.includes('kgimg://');
-    const body = hasImg ? h(RichText, { text, fontSize: 13 }) : text;
+    const body = h(RichText, { text: kgDecodeEntities(text), fontSize: 13 });
     return h('div', {
         style: { display: 'flex', gap: 10, alignItems: 'flex-start', padding: '10px 12px', border: '2px solid ' + st.border, background: st.bg, borderRadius: 10, marginTop: 8, cursor: disabled ? 'default' : 'pointer', fontSize: 13, lineHeight: 1.6 },
         onClick: disabled ? undefined : onClick,
@@ -325,11 +435,133 @@ const DIM_META = {
     pitfalls: { icon: '⚠️', title: '易错点', color: '#ef4444', border: '#ef4444' },
     mother: { icon: '🧩', title: '母题思维', color: '#8b5cf6', border: '#8b5cf6' },
 };
+/**
+ * Split an analysis into intro / per-option / summary-tail segments so A/B/C/D each get
+ * their own line. Conservative: requires >=2 distinct option heads at sentence/clause
+ * boundaries, so inline mentions like "只有A项符合" never trigger a split.
+ */
+// Bare letters never treat "、" as a head separator (that misread "B、C两项" as option B).
+const KG_ANALYSIS_SEP_RE = /(?:^|\n+|(?:[。；;！？!?][”’"'』】）)\]]*)\s*|[”’"'』】](?=\s*[A-D](?:项|[:：．.]|正确|错误))|[，,]\s*(?=[A-D](?:[、,，]\s*[A-D]){1,3}\s*(?:两|三|四)?项|[A-D](?:项|[:：．.]|正确|错误)))/;
+const KG_ANALYSIS_HEAD_SRC = '(?:【([A-D])】|[（(]([A-D])[）)]|([A-D](?:[、,，]\\s*[A-D]){1,3}\\s*(?:两|三|四)?项)(?=[\\s:：,，．.正确错误])|([A-D])(?:项|(?=\\s*[:：．.])|(?=\\s*(?:正确|错误|表述|说法|当选|符合|不符))))([\\s:：,，．.]*)';
+const KG_ANALYSIS_HEAD_RE = new RegExp(KG_ANALYSIS_HEAD_SRC);
+const KG_ANALYSIS_HEAD_TAIL_RE = new RegExp(KG_ANALYSIS_HEAD_SRC + '$');
+function splitAnalysisOptions(text) {
+    const raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n').trim();
+    if (!raw)
+        return [];
+    const re = new RegExp(KG_ANALYSIS_SEP_RE.source + KG_ANALYSIS_HEAD_SRC, 'g');
+    const marks = [];
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+        let letter = '';
+        const group = !!m[3];
+        if (m[1]) { letter = m[1]; }
+        else if (m[2]) { letter = m[2]; }
+        else if (m[3]) { letter = m[3].replace(/[^A-D]/g, '').slice(0, 4); }
+        else if (m[4]) { letter = m[4]; }
+        if (!letter)
+            continue;
+        const rel = group ? m[0].indexOf(m[3]) : m[0].search(KG_ANALYSIS_HEAD_RE);
+        const hs = m.index + (rel >= 0 ? rel : 0);
+        marks.push({ letter, headStart: hs, group, sortKey: letter.charCodeAt(0) });
+    }
+    if (marks.length < 2 || new Set(marks.map((x) => x.letter)).size < 2)
+        return [{ type: 'plain', text: raw }];
+    const segs = [];
+    let cursor = 0;
+    const usedLetters = new Set();
+    for (let i = 0; i < marks.length; i++) {
+        const mk = marks[i];
+        if (mk.headStart < cursor)
+            continue;
+        // Skip repeated mentions of an option letter that already owns a block.
+        const letters = mk.letter.split('');
+        if (!mk.group && letters.some((L) => usedLetters.has(L)))
+            continue;
+        letters.forEach((L) => usedLetters.add(L));
+        if (mk.headStart > cursor) {
+            const chunk = raw.slice(cursor, mk.headStart).replace(/[\n\s；;，,]+$/g, '').trim();
+            if (chunk)
+                segs.push({ type: i === 0 ? 'intro' : 'plain', text: chunk });
+        }
+        let nextIdx = i + 1;
+        while (nextIdx < marks.length && marks[nextIdx].headStart <= cursor) nextIdx++;
+        const nextStart = nextIdx < marks.length ? marks[nextIdx].headStart : raw.length;
+        let body = raw.slice(mk.headStart, nextStart).trim();
+        let tailText = null;
+        const tRe = /(?:\n+|(?<=[。！？!?；;”’"）】]\s*))((?:本题(?:为)?选非题[，,]?\s*)?(?:故)?正确答案(?:为|是)[:：]?[A-D]+[。！!]?\s*|【文段出处】[^\n]*)/g;
+        let tMatch;
+        while ((tMatch = tRe.exec(body)) !== null) {
+            if (tMatch.index >= 4)
+                tailText = tMatch[1].trim();
+        }
+        if (tailText)
+            body = body.slice(0, body.lastIndexOf(tailText));
+        if (!mk.group)
+            body = body.replace(/^(?:【[A-D]】|[（(][A-D][）)]|[A-D](?:项)?)\s*[:：、．.]?\s*/, '').trim();
+        else {
+            const stripped = body.replace(/^[A-D][、,，][A-D](?:[、,，][A-D])?(?:两|三|四)?项\s*/, '').trim();
+            if (stripped) body = stripped;
+        }
+        body = body.replace(/[\s；;，,]+$/g, '').trim();
+        if (body)
+            segs.push({ type: 'opt', letter: mk.letter, sortKey: mk.sortKey, text: body });
+        if (tailText)
+            segs.push({ type: 'tail', text: tailText });
+        cursor = nextStart;
+    }
+    if (cursor < raw.length) {
+        const tail = raw.slice(cursor).trim();
+        if (tail)
+            segs.push({ type: 'tail', text: tail });
+    }
+    const merged = [];
+    for (const s of segs) {
+        const prev = merged[merged.length - 1];
+        if (prev && prev.type === s.type && (s.type === 'tail' || s.type === 'plain'))
+            prev.text += '\n' + s.text;
+        else
+            merged.push(Object.assign({}, s));
+    }
+    // Sort contiguous runs of option blocks alphabetically (A before B) without crossing prose.
+    for (let i = 0; i < merged.length;) {
+        if (merged[i].type !== 'opt') { i++; continue; }
+        let j = i;
+        while (j < merged.length && merged[j].type === 'opt') j++;
+        const run = merged.slice(i, j).sort((a, b) => (a.sortKey || 0) - (b.sortKey || 0));
+        for (let k = i; k < j; k++) merged[k] = run[k - i];
+        i = j;
+    }
+    return merged.length ? merged : [{ type: 'plain', text: raw }];
+}
+/** Analysis renderer: one row per option letter when per-option structure is detected. */
+function AnalysisRichText({ text, fontSize = 13 }) {
+    const segs = splitAnalysisOptions(text);
+    if (segs.length === 1 && segs[0].type === 'plain')
+        return h(RichText, { text, fontSize });
+    return h('div', { className: 'kg-analysis-segs' }, segs.map((s, i) => {
+        if (s.type === 'opt') {
+            const verdictText = s.text.slice(0, 14);
+            const isGood = /正确|当选|符合(?!题意的是错误)/.test(verdictText) && !/错误|不符/.test(verdictText);
+            const isBad = /错误|不符/.test(verdictText);
+            const badgeBg = isGood ? 'rgba(16,185,129,.16)' : isBad ? 'rgba(148,163,184,.2)' : 'rgba(99,102,241,.14)';
+            const badgeColor = isGood ? '#059669' : isBad ? '#64748b' : '#4f46e5';
+            return h('div', { key: i, 'data-kg-opt-seg': s.letter, style: { display: 'flex', alignItems: 'flex-start', gap: 9, marginTop: i === 0 ? 0 : 6, padding: '7px 10px', background: isGood ? 'rgba(16,185,129,.05)' : 'rgba(148,163,184,.06)', borderRadius: 8, lineHeight: 1.75 } },
+                h('span', { style: { flexShrink: 0, minWidth: 24, height: 24, padding: '0 5px', borderRadius: 7, background: badgeBg, color: badgeColor, fontWeight: 800, fontSize: 12.5, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } }, s.letter),
+                h('div', { style: { flex: 1, minWidth: 0 } }, h(RichText, { text: s.text, fontSize })));
+        }
+        if (s.type === 'tail') {
+            const isAns = /正确答案/.test(s.text);
+            return h('div', { key: i, className: 'kg-analysis-tail', style: { marginTop: 8, padding: '2px 2px 0', fontWeight: isAns ? 700 : 400, fontSize: isAns ? fontSize : fontSize - 1, color: isAns ? '#059669' : '#64748b' } }, h(RichText, { text: s.text, fontSize: isAns ? fontSize : fontSize - 1 }));
+        }
+        return h('div', { key: i, style: { marginTop: i === 0 ? 0 : 7, lineHeight: 1.75 } }, h(RichText, { text: s.text, fontSize }));
+    }));
+}
 function DimBlock({ kind, text }) {
     const m = DIM_META[kind];
     if (!m || !text)
         return null;
-    return h('div', { style: { marginBottom: 10, padding: 12, background: 'rgba(148,163,184,.07)', borderRadius: 10, borderLeft: '3px solid ' + m.border } }, h('div', { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: m.color } }, m.icon + ' ' + m.title), h(RichText, { text }));
+    return h('div', { style: { marginBottom: 10, padding: 12, background: 'rgba(148,163,184,.07)', borderRadius: 10, borderLeft: '3px solid ' + m.border } }, h('div', { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: m.color } }, m.icon + ' ' + m.title), kind === 'analysis' ? h(AnalysisRichText, { text, fontSize: 13 }) : h(RichText, { text }));
 }
 /** 标签行 */
 function TagRow({ items }) {
@@ -440,7 +672,7 @@ class KaogongErrorBoundary extends React.Component {
     }
 }
 
-    __kgM('client/ui-kit', { h, React, KgZoomCtx, entries, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters, kgStorage, MOUNT_PATH, PORTS, APP_NAME, Stat, Bar, Card, kgCleanRichTextSpaces, RichText, G_BTN, G_BTN_ON, G_TAG, G_CHIP, Sparkline, stageColor, alertColor, KV_TAG, KV_BTN, KV_TH, optionStyle, OptionRow, DIM_META, DimBlock, TagRow, KG_SOURCE_META, SourceBadge, KgLoad, KgErr, KgEmpty, KgChips, KaogongErrorBoundary })
+    __kgM('client/ui-kit', { h, React, KgZoomCtx, entries, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters, kgStorage, MOUNT_PATH, PORTS, APP_NAME, Stat, Bar, Card, kgDecodeEntities, kgCleanRichTextSpaces, splitStemItems, RichText, G_BTN, G_BTN_ON, G_TAG, G_CHIP, Sparkline, stageColor, alertColor, KV_TAG, KV_BTN, KV_TH, optionStyle, OptionRow, DIM_META, splitAnalysisOptions, AnalysisRichText, DimBlock, TagRow, KG_SOURCE_META, SourceBadge, KgLoad, KgErr, KgEmpty, KgChips, KaogongErrorBoundary })
 
     /* ════════════ 模块 client/question/question-lightbox（拓扑序依赖在前） ════════════ */
 /**
@@ -606,23 +838,23 @@ function QwTypeTag({ q }) {
 }
 function QwMaterial({ text, matRef: materialRef, collapsed, onToggle }) {
     /* ── R9：hooks 全顶部；自治模式才用的 useState（受控模式下恒 false，hook 链恒定） ── */
-    const [selfCollapsed, setSelfCollapsed] = React.useState(null);
+    const [selfCollapsed, setSelfCollapsed] = React.useState(false);
     const body = String(text || '');
     if (!body)
         return null;
     const wordCount = body.replace(/\s/g, '').length;
-    // 受控模式：collapsed prop 生效；自治模式：长材料默认折叠（首次渲染计算一次）
+    // 受控模式：collapsed prop 生效；自治模式：默认展开（用户可手动收起，状态本次挂载内记忆）
     const isCollapsed = typeof onToggle === 'function'
         ? !!collapsed
-        : (selfCollapsed != null ? selfCollapsed : wordCount > 500);
-    const toggle = typeof onToggle === 'function' ? onToggle : () => setSelfCollapsed((v) => !(v != null ? v : wordCount > 500));
+        : !!selfCollapsed;
+    const toggle = typeof onToggle === 'function' ? onToggle : () => setSelfCollapsed((v) => !v);
     return (React.createElement("div", { style: { marginBottom: 10, padding: 12, background: 'rgba(14,165,233,.06)', borderRadius: 10, borderLeft: '3px solid #0ea5e9' } },
         React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: '#0ea5e9', display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', userSelect: 'none' }, onClick: toggle, title: isCollapsed ? '展开材料' : '折叠材料' },
             React.createElement("span", { style: { display: 'inline-block', transition: 'transform .2s', transform: isCollapsed ? 'rotate(0deg)' : 'rotate(90deg)' } }, '▸'),
             React.createElement("span", null, '📄 材料'),
             materialRef ? React.createElement("span", { style: { fontWeight: 400, fontSize: 10.5, color: '#64748b' } }, String(materialRef).slice(0, 40)) : null,
             React.createElement("span", { style: { fontWeight: 400, fontSize: 10.5, color: '#94a3b8' } }, '约 ' + wordCount + ' 字' + (isCollapsed ? ' · 点击展开' : ''))),
-        !isCollapsed ? React.createElement(RichText, { text: body, fontSize: 12.5 }) : null));
+        !isCollapsed ? React.createElement(RichText, { text: body, fontSize: 12.5, splitItems: true }) : null));
 }
 function QwStem({ q }) {
     const body = String(q.stem || '');
@@ -640,7 +872,7 @@ function QwStem({ q }) {
     const hasAsk = ASK_WORDS.test(tail) || /[（(]\s*[）)]|_{2,}/.test(tail);
     const hint = reqRaw || hasAsk ? '' : (kgIsMultiType(q.type) ? '选择全部正确选项' : '选择最符合题意的一项');
     return (React.createElement("div", { style: { marginBottom: 10 } },
-        React.createElement(RichText, { text: body, fontSize: 14 }),
+        React.createElement(RichText, { text: body, fontSize: 14, splitItems: true }),
         reqRaw ? React.createElement("div", { style: { fontSize: 11.5, color: '#f59e0b', marginTop: 6 } }, '作答要求：' + reqRaw) : null,
         hint ? React.createElement("div", { style: { fontSize: 11.5, color: '#94a3b8', marginTop: 6 } }, '▸ ' + hint) : null));
 }
@@ -658,7 +890,7 @@ function QwOptions({ q, interactive, selected, right, revealed, disabled, onSele
             const isRight = revealed && rightSet.has(String(L).toUpperCase());
             return (React.createElement("div", { key: L, style: { display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 12px', marginTop: 6, border: '1.5px solid ' + (isRight ? '#10b981' : 'rgba(148,163,184,.22)'), background: isRight ? 'rgba(16,185,129,.07)' : 'transparent', borderRadius: 10, fontSize: 13, lineHeight: 1.6 } },
                 React.createElement("div", { style: { width: 24, height: 24, borderRadius: '50%', background: isRight ? '#10b981' : 'rgba(148,163,184,.15)', color: isRight ? '#fff' : 'inherit', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 12, flexShrink: 0 } }, L),
-                React.createElement("div", { style: { flex: 1, minWidth: 0 } }, String(txt || '').includes('![') || String(txt || '').includes('kgimg://') ? React.createElement(RichText, { text: String(txt), fontSize: 13 }) : String(txt))));
+                React.createElement("div", { style: { flex: 1, minWidth: 0 } }, React.createElement(RichText, { text: String(txt == null ? '' : txt), fontSize: 13 }))));
         }));
     }
     // 交互态：OptionRow 三态（idle/chosen/right/wrong）
@@ -715,7 +947,7 @@ function QwAnswerDims({ q, revealed, answerOf, hideBeforeAnswer }) {
         d.mother ? React.createElement(DimBlock, { kind: "mother", text: d.mother }) : null,
         !d.analysis && q.analysis ? (React.createElement("div", { style: { marginBottom: 10, padding: 12, background: 'rgba(148,163,184,.07)', borderRadius: 10 } },
             React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5, color: '#64748b' } }, '📖 解析'),
-            React.createElement(RichText, { text: q.analysis }))) : null,
+            React.createElement(AnalysisRichText, { text: q.analysis, fontSize: 13 }))) : null,
         q.reference ? (React.createElement("details", { style: { fontSize: 12, lineHeight: 1.75 } },
             React.createElement("summary", { style: { cursor: 'pointer', color: '#6366f1', fontWeight: 600, fontSize: 12 } }, '▸ 参考答案'),
             React.createElement("div", { style: { marginTop: 8, padding: 10, background: 'rgba(148,163,184,.08)', borderRadius: 8 } },
@@ -821,6 +1053,30 @@ function qwMatKey(text) {
 function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, answers, flags, onSelect, onToggleFlag, selected, right, revealed, disabled, browseAnswers, afterOptions }) {
     /* ── hooks（R9）：全顶部恒定 ── */
     const [navCollapsed, setNavCollapsed] = React.useState(false);
+    const [matWidth, setMatWidth] = React.useState(() => {
+        try { const w = parseInt(localStorage.getItem('kg-mat-width') || '', 10); return w >= 280 && w <= 1400 ? w : 460; } catch { return 460; }
+    });
+    const [matLayout, setMatLayout] = React.useState(() => {
+        try { return localStorage.getItem('kg-mat-layout') === 'stack' ? 'stack' : 'side'; } catch { return 'side'; }
+    });
+    const matWrapRef = React.useRef(null);
+    const startMatDrag = React.useCallback((e) => {
+        e.preventDefault();
+        const startX = e.clientX;
+        const startW = matWidth;
+        const onMove = (ev) => {
+            const maxW = Math.max(380, Math.round((window.innerWidth || 1280) * 0.62));
+            const w = Math.min(maxW, Math.max(280, startW + ev.clientX - startX));
+            setMatWidth(w);
+        };
+        const onUp = () => {
+            window.removeEventListener('mousemove', onMove);
+            window.removeEventListener('mouseup', onUp);
+            setMatWidth((w) => { try { localStorage.setItem('kg-mat-width', String(w)); } catch {} return w; });
+        };
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+    }, [matWidth]);
     const q = questions[current] || {};
     const isExam = mode === 'exam';
     const isPractice = mode === 'practice';
@@ -841,7 +1097,20 @@ function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, ans
         groupPos++;
     }
     const wide = typeof window !== 'undefined' && window.innerWidth >= 1100;
-    // kg-UI-08：材料列不再挤压题目区（38% → 30%、限宽 380px、独立滚动）
+    const sideBySide = wide && matLayout === 'side' && !!groupMaterial;
+    const matMaxWidth = (typeof window !== 'undefined' ? window.innerWidth : 1280) - 360;
+    const matColStyle = sideBySide
+        ? { width: Math.min(matWidth, Math.max(300, matMaxWidth)), maxWidth: '62%', flexShrink: 0, maxHeight: '76vh', overflowY: 'auto', paddingRight: 2 }
+        : { marginBottom: 10, maxHeight: sideBySide ? undefined : '36vh', overflowY: 'auto' };
+    const matToolbar = groupMaterial ? (React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6, flexWrap: 'wrap' } },
+        React.createElement("div", { style: { fontSize: 11, color: '#64748b', flex: 1, minWidth: 120 } },
+            '📄 题组材料 · 共 ' + groupCount + ' 题用此材料 · 本组第 ' + groupPos + '/' + groupCount + ' 题',
+            current + 1 < questions.length && questions[current + 1].groupMaterial === q.groupMaterial ? '' : current > 0 && questions[current - 1].groupMaterial === q.groupMaterial ? ' · 下一题换材料' : ''),
+        wide ? React.createElement("button", { style: { ...KV_BTN, fontSize: 10.5, padding: '2px 9px' }, onClick: () => { const next = matLayout === 'side' ? 'stack' : 'side'; setMatLayout(next); try { localStorage.setItem('kg-mat-layout', next); } catch {} } }, matLayout === 'side' ? '⇅ 切换上下通栏' : '◫ 切换左右并排') : null,
+        sideBySide ? React.createElement("button", { style: { ...KV_BTN, fontSize: 10.5, padding: '2px 8px' }, title: '重置材料栏宽度', onClick: () => { setMatWidth(460); try { localStorage.setItem('kg-mat-width', '460'); } catch {} } }, '宽度复位') : null)) : null;
+    const matBlock = groupMaterial ? (React.createElement("div", { ref: matWrapRef, key: qwMatKey(groupMaterial), style: matColStyle },
+        matToolbar,
+        React.createElement(QwMaterial, { text: groupMaterial, matRef: String(q.materialRef || '') || ('材料 ' + String(q.groupMaterialNo || '')) }))) : null;
     return (React.createElement("div", null,
         mode === 'browse' && paperMeta ? (React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' } },
             paperMeta.exam ? React.createElement("span", { style: KV_TAG }, paperMeta.exam + ' ' + paperMeta.year) : null,
@@ -852,12 +1121,9 @@ function QwPaperMode({ questions, current, onJump, mode = 'exam', paperMeta, ans
                 React.createElement("span", { style: { fontWeight: 700, fontSize: 12.5 } }, '🗂 答题卡'),
                 React.createElement("button", { style: { ...KV_BTN, fontSize: 10.5, padding: '2px 8px' }, onClick: () => setNavCollapsed((v) => !v) }, navCollapsed ? '展开答题卡' : '收起答题卡')),
             !navCollapsed ? (React.createElement(QwExamNavigator, { questions: questions, answers: (isBrowse && browseAnswers) ? browseAnswers : (answers || {}), flags: flags, current: current, onJump: onJump })) : null),
-        React.createElement("div", { style: wide ? { display: 'flex', gap: 14, alignItems: 'flex-start' } : undefined },
-            groupMaterial ? (React.createElement("div", { key: qwMatKey(groupMaterial), style: wide ? { width: '30%', maxWidth: 380, flexShrink: 0, maxHeight: '70vh', overflowY: 'auto' } : { marginBottom: 10 } },
-                React.createElement("div", { style: { fontSize: 10.5, color: '#64748b', marginBottom: 4 } },
-                    '📄 题组材料 · 共 ' + groupCount + ' 题用此材料 · 本组第 ' + groupPos + '/' + groupCount + ' 题',
-                    current + 1 < questions.length && questions[current + 1].groupMaterial === q.groupMaterial ? '' : current > 0 && questions[current - 1].groupMaterial === q.groupMaterial ? ' · 下一题换材料' : ''),
-                React.createElement(QwMaterial, { text: groupMaterial, matRef: String(q.materialRef || '') || ('材料 ' + String(q.groupMaterialNo || '')) }))) : null,
+        React.createElement("div", { style: sideBySide ? { display: 'flex', gap: 0, alignItems: 'flex-start' } : undefined },
+            matBlock,
+            sideBySide ? React.createElement("div", { onMouseDown: startMatDrag, title: '拖动调整材料栏宽度', style: { width: 14, alignSelf: 'stretch', cursor: 'col-resize', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', userSelect: 'none', color: '#cbd5e1', fontSize: 12 } }, '⋮') : null,
             React.createElement("div", { style: wide ? { flex: 1, minWidth: 0 } : undefined },
                 React.createElement(QwQuestionCard, { mode: mode, interactive: isExam || isPractice || isBrowse, 
                     /**
@@ -1210,6 +1476,29 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     const posNo = pos + 1;
     const sel = answers[posNo] != null ? answers[posNo] : (drafts[posNo] || null);
     const result = results[posNo] || null;
+    // Publish current practice question context so the floating AI tutor can reference it automatically.
+    React.useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        if (!q || !module || mixActive && !paper.length) {
+            window.__kgCurrentQuestion = null;
+            try { window.dispatchEvent(new CustomEvent('kg-context-change')); } catch {}
+            return undefined;
+        }
+        const opts = kgOptionsOf(q.options);
+        const ctxData = {
+            stem: String(q.stem || ''),
+            options: opts && typeof opts === 'object' ? Object.keys(opts).sort().map((k) => k + '. ' + String(opts[k] || '')) : [],
+            answer: String(result ? (result.correctAnswer || result.answer || q.correctAnswer || q.answer || '') : (q.correctAnswer || q.answer || '')),
+            userAnswer: String(sel || ''),
+            analysis: String(q.analysis || ''),
+            material: String(q.groupMaterial || q.material || ''),
+            module: String(q.module || module || ''),
+            index: posNo,
+        };
+        window.__kgCurrentQuestion = ctxData;
+        try { window.dispatchEvent(new CustomEvent('kg-context-change')); } catch {}
+        return undefined;
+    }, [q, posNo, result, sel, module]);
     // 本次统计从已提交答案/判分结果派生：重答不重复计数，超时补判的未答题计入已答但不计对
     const stat = { done: Object.keys(answers).filter((k) => answers[k] != null).length, right: Object.values(results).filter((r) => r && r.isCorrect).length };
     const loadPaper = (list, timer) => {
@@ -1588,7 +1877,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
         setTimeUp(!!snap.timeUp);
         snapLastSaveRef.current = 0;
         flushPendingRef.current = true;
-        setResumeTip('已恢复上次练习进度：共 ' + list.length + ' 题，已答 ' + Object.keys(a).length + ' 题，当前第 ' + (p0 + 1) + ' 题');
+        setResumeTip('restored');
         return true;
     }, [api]);
     const writeSnapRef = React.useRef(writeSnap);
@@ -1811,7 +2100,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     if (!module) {
         return (React.createElement("div", null,
                         resumeTip ? React.createElement("div", { "data-kg-resume-tip": "1", style: { margin: '0 0 10px', padding: '8px 12px', borderRadius: 10, background: '#ecfdf5', color: '#047857', fontSize: 12.5, fontWeight: 600, display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-                React.createElement("span", null, '✅ ' + resumeTip),
+                React.createElement("span", null, '✅ 已恢复上次练习进度：共 ' + paper.length + ' 题，已答 ' + Object.keys(answers || {}).filter((k) => answers[k] != null).length + ' 题'),
                 React.createElement("button", { style: { border: 0, background: 'transparent', cursor: 'pointer', color: '#047857' }, onClick: () => setResumeTip('') }, '×')) : null,
             (!initialModule && memLoaded && memData && !memOff && (hasSessionResume(memData) || memData.question))
                 ? React.createElement(KgMemBanner, { key: 'kgmem-practice', data: memData, text: resumeBannerText(memData), onResume: async () => {
@@ -1912,7 +2201,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     // kg-UI-09：题目区不再被 780px 限宽压窄（用户报「显示面积太窄」）
     return (React.createElement("div", { style: { maxWidth: 1180 } },
             resumeTip ? React.createElement("div", { "data-kg-resume-tip": "1", style: { margin: "0 0 10px", padding: "8px 12px", borderRadius: 10, background: "#ecfdf5", color: "#047857", fontSize: 12.5, fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                React.createElement("span", null, "✅ " + resumeTip),
+                React.createElement("span", null, "✅ 已恢复上次练习进度：共 " + paper.length + " 题，已答 " + Object.keys(answers || {}).filter((k) => answers[k] != null).length + " 题"),
                 React.createElement("button", { style: { border: 0, background: "transparent", cursor: "pointer", color: "#047857" }, onClick: () => setResumeTip("") }, "×")) : null,
         React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
             React.createElement("button", { style: KV_BTN, onClick: () => { setMixActive(false); setModule(''); } }, '← 模块'),
@@ -2181,7 +2470,7 @@ function NativeWrongbookView({ api, onGoPractice }) {
                     return ks.length ? React.createElement("div", { style: { marginBottom: 8 } }, ks.map((k) => React.createElement("div", { key: k, style: { padding: '3px 0' } }, React.createElement("b", null, k + '. '), React.createElement(RichText, { text: opts[k] })))) : null;
                 })(),
                 w.correctAnswer ? React.createElement("div", { style: { color: '#059669', fontWeight: 700, marginBottom: 6 } }, '正确答案：' + String(w.correctAnswer).split('').join('、')) : null,
-                w.analysis ? React.createElement(RichText, { text: w.analysis, fontSize: 12.5 }) : null,
+                w.analysis ? React.createElement(AnalysisRichText, { text: w.analysis, fontSize: 12.5 }) : null,
                 React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' } },
                     onGoPractice && w.module ? React.createElement("button", { style: KV_BTN, onClick: () => onGoPractice({ module: w.module }) }, '✏️ 练此模块') : null,
                     w.canonicalId && onGoPractice ? React.createElement("button", { style: KV_BTN, onClick: () => onGoPractice({ questionId: w.canonicalId }) }, '🎯 重答本题') : null,
@@ -11284,7 +11573,279 @@ function auditViewMeta() {
             zh: { title: '考公学习', guideDesc: '离线题库 · 30天计划 · SRS错题本 · 知识图谱 · 可观测仪表盘（多源离线题库）', loading: '正在连接学习服务…', down: '本地学习服务未运行', downHint: 'Host 插件加载时自动启动；若刚崩溃请执行热重载', openExternal: '↗ 浏览器标签', retry: '↻', probe: '项目', native: '宿主原生', fallback: 'iframe 兜底' },
             en: { title: 'Exam Study', guideDesc: 'Offline bank · 30-day plan · SRS wrong-book · knowledge graph · observability', loading: 'Connecting to study service…', down: 'Local study service not running', downHint: 'It starts when the Host plugin loads; hot-reload if it crashed', openExternal: '↗ Browser tab', retry: '↻', probe: 'project', native: 'native', fallback: 'iframe fallback' },
         };
-            // === KG_LICENSE_GATE_BEGIN ===
+            /* AI tutor floating widget (entry scope; survives rebundle + license-gate injection) */
+    function kgAiMarkdownLite(text) {
+        const lines = String(text || '').split(/\n/);
+        const out = [];
+        const inline = (s) => {
+            const parts = [];
+            const rest = String(s || '');
+            const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+            let last = 0, m;
+            while ((m = re.exec(rest)) !== null) {
+                if (m.index > last) parts.push(rest.slice(last, m.index));
+                if (m[1]) parts.push(h('strong', { key: parts.length, style: { color: '#4338ca' } }, m[1]));
+                else parts.push(h('code', { key: parts.length, style: { background: '#eef2ff', padding: '0 4px', borderRadius: 4, fontSize: '0.92em' } }, m[2]));
+                last = m.index + m[0].length;
+            }
+            if (last < rest.length) parts.push(rest.slice(last));
+            return parts.length ? parts : [rest];
+        };
+        lines.forEach((ln, i) => {
+            const t = ln.replace(/\s+$/, '');
+            if (!t.trim()) { out.push(h('div', { key: i, style: { height: 5 } })); return; }
+            const isList = /^\s*(?:[-*•]|\d+[.、)）])\s+/.test(t);
+            const isHead = /^#{1,4}\s*/.test(t);
+            const clean = t.replace(/^#{1,4}\s*/, '');
+            out.push(h('div', { key: i, style: isHead ? { fontWeight: 700, color: '#1e293b', marginTop: i ? 6 : 0, marginBottom: 2 } : isList ? { paddingLeft: 12, marginBottom: 3 } : { marginBottom: 4 } }, inline(clean)));
+        });
+        return out;
+    }
+
+    function AiTutorWidget({ base }) {
+        const [open, setOpen] = React.useState(false);
+        const [providers, setProviders] = React.useState([]);
+        const [models, setModels] = React.useState([]);
+        const [provider, setProvider] = React.useState(() => { try { return localStorage.getItem('kg-ai-provider') || ''; } catch { return ''; } });
+        const [model, setModel] = React.useState(() => { try { return localStorage.getItem('kg-ai-model') || ''; } catch { return ''; } });
+        const [modelErr, setModelErr] = React.useState('');
+        const [ctxQ, setCtxQ] = React.useState(() => (typeof window !== 'undefined' && window.__kgCurrentQuestion) || null);
+        const [useCtx, setUseCtx] = React.useState(true);
+        const [ctxPreview, setCtxPreview] = React.useState(false);
+        const [msgs, setMsgs] = React.useState([]);
+        const [input, setInput] = React.useState('');
+        const [busy, setBusy] = React.useState(false);
+        const [pos, setPos] = React.useState(null);
+        const [minimized, setMinimized] = React.useState(false);
+        const listRef = React.useRef(null);
+        const dragRef = React.useRef(null);
+        const baseRef = React.useRef(base);
+        React.useEffect(() => { baseRef.current = base; }, [base]);
+
+        const candidates = React.useCallback(() => {
+            const list = [];
+            if (baseRef.current) list.push(baseRef.current);
+            if (typeof MOUNT_PATH !== 'undefined' && MOUNT_PATH) list.push(MOUNT_PATH);
+            list.push('');
+            return Array.from(new Set(list));
+        }, []);
+
+        const callApi = React.useCallback(async (sub, method, body) => {
+            let lastErr = null;
+            for (const b of candidates()) {
+                try {
+                    const r = await fetch(`${b}/api/ai-tutor/${sub}`, {
+                        method: method || 'GET',
+                        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+                        body: body ? JSON.stringify(body) : undefined,
+                    });
+                    if (!r.ok && r.status === 404) { lastErr = new Error('接口不存在(404)'); continue; }
+                    return await r.json();
+                } catch (e) { lastErr = e; }
+            }
+            throw lastErr || new Error('连接插件服务失败');
+        }, [candidates]);
+
+        React.useEffect(() => {
+            const onCtx = () => setCtxQ((typeof window !== 'undefined' && window.__kgCurrentQuestion) || null);
+            window.addEventListener('kg-context-change', onCtx);
+            window.addEventListener('focus', onCtx);
+            return () => { window.removeEventListener('kg-context-change', onCtx); window.removeEventListener('focus', onCtx); };
+        }, []);
+
+        React.useEffect(() => {
+            const onOpen = () => { setOpen(true); setMinimized(false); };
+            window.addEventListener('kg-ai-tutor-open', onOpen);
+            return () => window.removeEventListener('kg-ai-tutor-open', onOpen);
+        }, []);
+
+        React.useEffect(() => {
+            if (!open) return undefined;
+            let cancelled = false;
+            (async () => {
+                try {
+                    const r = await callApi('models', 'GET');
+                    if (cancelled) return;
+                    if (r && r.ok && Array.isArray(r.providers) && r.providers.length) {
+                        setProviders(r.providers); setModelErr('');
+                        // Auto-pick the first provider that actually exposes models (prefer saved provider).
+                        const savedP = (() => { try { return localStorage.getItem('kg-ai-provider') || ''; } catch { return ''; } })();
+                        const savedM = (() => { try { return localStorage.getItem('kg-ai-model') || ''; } catch { return ''; } })();
+                        const ordered = [...r.providers].sort((a, b) => (a.id === savedP ? -1 : 0) - (b.id === savedP ? -1 : 0));
+                        for (const pr of ordered.slice(0, 6)) {
+                            try {
+                                const mr = await callApi('models', 'POST', { provider: pr.id });
+                                const ms = (mr && mr.ok && Array.isArray(mr.models)) ? mr.models : [];
+                                if (cancelled) return;
+                                if (ms.length) {
+                                    setProvider(pr.id); setModels(ms);
+                                    const chosenM = (savedM && ms.some((m) => m.id === savedM)) ? savedM : ms[0].id;
+                                    setModel(chosenM);
+                                    try { localStorage.setItem('kg-ai-provider', pr.id); localStorage.setItem('kg-ai-model', chosenM); } catch {}
+                                    break;
+                                }
+                            } catch {}
+                        }
+                    } else {
+                        setModelErr((r && r.error) || '未发现可用模型 provider，请先在 DSH 设置里启用模型');
+                    }
+                } catch (e) { if (!cancelled) setModelErr('加载模型清单失败：' + (e.message || e)); }
+            })();
+            return () => { cancelled = true; };
+        }, [open, callApi]);
+
+        const effProvider = (providers.some((p) => p.id === provider) ? provider : (providers[0] && providers[0].id)) || '';
+
+        React.useEffect(() => {
+            if (!effProvider || !open) return undefined;
+            let cancelled = false;
+            (async () => {
+                try {
+                    const r = await callApi('models', 'POST', { provider: effProvider });
+                    if (cancelled) return;
+                    const ms = (r && r.ok && Array.isArray(r.models)) ? r.models : [];
+                    setModels(ms);
+                    setModel((cur) => {
+                        if (ms.some((m) => m.id === cur)) return cur;
+                        const next = (ms[0] && ms[0].id) || '';
+                        try { localStorage.setItem('kg-ai-model', next); } catch {}
+                        return next;
+                    });
+                    try { localStorage.setItem('kg-ai-provider', effProvider); } catch {}
+                } catch { if (!cancelled) setModels([]); }
+            })();
+            return () => { cancelled = true; };
+        }, [effProvider, open, callApi]);
+
+        React.useEffect(() => {
+            if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+        }, [msgs, busy, open]);
+
+        const send = async (text) => {
+            const qText = String(text != null ? text : input).trim();
+            if (!qText || busy) return;
+            if (!effProvider || !model) { setModelErr('请先选择可用的模型'); return; }
+            setInput('');
+            const nextMsgs = [...msgs, { role: 'user', content: qText }];
+            setMsgs(nextMsgs);
+            setBusy(true); setModelErr('');
+            try {
+                const r = await callApi('chat', 'POST', {
+                    provider: effProvider,
+                    model,
+                    messages: nextMsgs.slice(-20),
+                    context: useCtx && ctxQ ? ctxQ : null,
+                });
+                if (r && r.ok) setMsgs((prev) => [...prev, { role: 'assistant', content: r.reply }]);
+                else setMsgs((prev) => [...prev, { role: 'assistant', content: '⚠️ ' + ((r && r.error) || 'AI 暂时没回应，请重试'), isErr: true }]);
+            } catch (e) {
+                setMsgs((prev) => [...prev, { role: 'assistant', content: '⚠️ 请求失败：' + (e.message || e), isErr: true }]);
+            } finally { setBusy(false); }
+        };
+
+        const onHeaderDown = (e) => {
+            if (e.target && e.target.closest && e.target.closest('button,select')) return;
+            const panel = e.currentTarget.parentElement;
+            const rect = panel.getBoundingClientRect();
+            dragRef.current = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, w: rect.width, h: rect.height };
+            const mv = (ev) => {
+                const d = dragRef.current;
+                if (!d) return;
+                const x = Math.max(8, Math.min(window.innerWidth - d.w - 8, ev.clientX - d.dx));
+                const y = Math.max(8, Math.min(window.innerHeight - 60, ev.clientY - d.dy));
+                setPos({ left: x, top: y, right: 'auto', bottom: 'auto' });
+            };
+            const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); dragRef.current = null; };
+            window.addEventListener('mousemove', mv);
+            window.addEventListener('mouseup', up);
+        };
+
+        if (!open || minimized) {
+            return h('button', {
+                'data-kg-ai-tutor-fab': '1',
+                onClick: () => { setOpen(true); setMinimized(false); },
+                title: 'AI 答疑：看不懂的解析直接问',
+                style: { position: 'fixed', right: 26, bottom: 26, zIndex: 9990, display: 'flex', alignItems: 'center', gap: 6, padding: '11px 16px', borderRadius: 999, border: 'none', background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', fontWeight: 700, fontSize: 13.5, cursor: 'pointer', boxShadow: '0 8px 24px rgba(99,102,241,0.38)' },
+            }, '🤖 AI 答疑', msgs.length ? h('span', { style: { background: 'rgba(255,255,255,0.25)', borderRadius: 10, padding: '0 6px', fontSize: 11 } }, msgs.filter((m) => m.role === 'assistant').length) : null);
+        }
+
+        const panelStyle = {
+            position: 'fixed', width: 440, maxWidth: 'calc(100vw - 24px)', height: Math.min(620, (typeof window !== 'undefined' ? window.innerHeight : 800) - 100),
+            display: 'flex', flexDirection: 'column', background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 14, zIndex: 9991,
+            boxShadow: '0 20px 50px rgba(15,23,42,0.22)', overflow: 'hidden',
+            ...(pos || { right: 24, bottom: 24 }),
+        };
+        const iconBtn = { border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 14, color: '#64748b', padding: '2px 5px' };
+        const chips = ctxQ && useCtx
+            ? ['这道题为什么选这个答案？', '解析太简略了，帮我掰开揉碎讲', '我容易在哪个地方掉坑？给我个避坑口诀', '出个类似的题让我练一下']
+            : ['帮我总结一下这个考点', '给我讲讲常见解题技巧'];
+
+        return h('div', { 'data-kg-ai-tutor-panel': '1', style: panelStyle },
+            h('div', { onMouseDown: onHeaderDown, style: { display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', cursor: 'move', userSelect: 'none', flexShrink: 0 } },
+                h('span', { style: { fontWeight: 700, fontSize: 13.5, flex: 1 } }, '🤖 AI 答疑 · 看不懂直接问'),
+                h('button', { title: '清空对话', style: { ...iconBtn, color: '#fff' }, onClick: () => setMsgs([]) }, '↺'),
+                h('button', { title: '最小化', style: { ...iconBtn, color: '#fff' }, onClick: () => setMinimized(true) }, '—'),
+                h('button', { title: '收起', style: { ...iconBtn, color: '#fff' }, onClick: () => setOpen(false) }, '✕'),
+            ),
+            h('div', { style: { display: 'flex', gap: 6, padding: '7px 10px', borderBottom: '1px solid #f1f5f9', background: '#f8fafc', alignItems: 'center', flexShrink: 0 } },
+                h('select', {
+                    'data-kg-ai-provider': '1', value: effProvider,
+                    onChange: (e) => { setProvider(e.target.value); setModel(''); try { localStorage.setItem('kg-ai-provider', e.target.value); } catch {} },
+                    style: { fontSize: 11.5, maxWidth: 150, padding: '3px 5px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff' },
+                }, providers.length ? providers.map((p) => h('option', { key: p.id, value: p.id }, p.name || p.id)) : h('option', { value: '' }, '未检测到 provider')),
+                h('select', {
+                    'data-kg-ai-model': '1', value: model,
+                    onChange: (e) => { setModel(e.target.value); try { localStorage.setItem('kg-ai-model', e.target.value); } catch {} },
+                    style: { fontSize: 11.5, flex: 1, minWidth: 0, padding: '3px 5px', borderRadius: 6, border: '1px solid #cbd5e1', background: '#fff' },
+                }, models.length ? models.map((m) => h('option', { key: m.id, value: m.id }, m.name || m.id)) : h('option', { value: model }, model || '加载模型…')),
+            ),
+            h('div', { style: { padding: '6px 10px', borderBottom: '1px solid #f1f5f9', fontSize: 11.5, flexShrink: 0, background: useCtx && ctxQ ? '#eef2ff' : '#fff' } },
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                    h('label', { style: { display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer', flex: 1, minWidth: 0, color: '#334155' } },
+                        h('input', { type: 'checkbox', checked: !!(useCtx && ctxQ), disabled: !ctxQ, onChange: (e) => setUseCtx(e.target.checked) }),
+                        h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, ctxQ ? `📎 已关联当前题${ctxQ.index ? ' 第' + ctxQ.index + '题' : ''}（AI 能看到题干/选项/答案/解析）` : '未在刷题页检测到当前题（也可直接提问）'),
+                    ),
+                    ctxQ ? h('button', { style: { ...iconBtn, fontSize: 11, color: '#6366f1' }, onClick: () => setCtxPreview((v) => !v) }, ctxPreview ? '收起' : '预览') : null,
+                ),
+                ctxPreview && ctxQ ? h('div', { style: { marginTop: 6, padding: 7, background: '#fff', borderRadius: 6, border: '1px solid #e0e7ff', maxHeight: 120, overflowY: 'auto', fontSize: 11, color: '#475569', lineHeight: 1.5, whiteSpace: 'pre-wrap' } },
+                    (ctxQ.material ? '【材料】' + ctxQ.material.slice(0, 300) + '\n' : '') + (ctxQ.stem || '') + (ctxQ.options && ctxQ.options.length ? '\n' + ctxQ.options.join('\n') : '') + (ctxQ.answer ? '\n答案：' + ctxQ.answer : '') + (ctxQ.userAnswer ? ' · 你选：' + ctxQ.userAnswer : '')) : null,
+            ),
+            h('div', { ref: listRef, style: { flex: 1, overflowY: 'auto', padding: '10px 12px', background: '#fafbff', fontSize: 12.8, lineHeight: 1.65 } },
+                !msgs.length ? h('div', { style: { color: '#64748b', fontSize: 12, padding: '6px 2px 10px' } },
+                    '👋 解析哪里看不懂，直接打字问我就行。我会自动带上你当前这道题（题干、选项、正确答案和你的选择、解析）来讲。也可以点下面快捷问题：') : null,
+                msgs.map((m, i) => h('div', { key: i, style: { display: 'flex', justifyContent: m.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: 10 } },
+                    h('div', { style: m.role === 'user'
+                        ? { maxWidth: '88%', background: '#6366f1', color: '#fff', padding: '8px 11px', borderRadius: '12px 12px 2px 12px', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }
+                        : { maxWidth: '94%', background: m.isErr ? '#fef2f2' : '#fff', color: m.isErr ? '#b91c1c' : '#1e293b', border: '1px solid ' + (m.isErr ? '#fecaca' : '#e2e8f0'), padding: '8px 11px', borderRadius: '12px 12px 12px 2px', wordBreak: 'break-word' } },
+                        m.role === 'user' ? m.content : kgAiMarkdownLite(m.content))),
+                ),
+                busy ? h('div', { style: { color: '#6366f1', fontSize: 12, marginBottom: 8 } }, '🤖 AI 正在思考…') : null,
+                modelErr ? h('div', { style: { color: '#b45309', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 6, padding: '6px 8px', fontSize: 11.5, marginBottom: 8 } }, modelErr) : null,
+            ),
+            h('div', { style: { display: 'flex', gap: 5, padding: '6px 10px', overflowX: 'auto', borderTop: '1px solid #f1f5f9', background: '#fff', flexShrink: 0 } },
+                chips.map((c) => h('button', {
+                    key: c, disabled: busy, onClick: () => send(c),
+                    style: { whiteSpace: 'nowrap', fontSize: 11, padding: '4px 9px', borderRadius: 999, border: '1px solid #c7d2fe', background: '#eef2ff', color: '#4338ca', cursor: busy ? 'wait' : 'pointer' },
+                }, c)),
+            ),
+            h('div', { style: { display: 'flex', gap: 6, padding: '8px 10px', borderTop: '1px solid #e2e8f0', background: '#fff', flexShrink: 0 } },
+                h('textarea', {
+                    'data-kg-ai-input': '1', value: input, rows: 2,
+                    onChange: (e) => setInput(e.target.value),
+                    onKeyDown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } },
+                    placeholder: '输入你的疑问，Enter 发送（Shift+Enter 换行）',
+                    style: { flex: 1, resize: 'none', border: '1px solid #cbd5e1', borderRadius: 8, padding: '7px 9px', fontSize: 12.5, fontFamily: 'inherit', outline: 'none' },
+                }),
+                h('button', {
+                    'data-kg-ai-send': '1', disabled: busy || !input.trim(), onClick: () => send(),
+                    style: { alignSelf: 'flex-end', padding: '8px 14px', borderRadius: 8, border: 'none', background: (busy || !input.trim()) ? '#c7d2fe' : '#6366f1', color: '#fff', fontWeight: 700, cursor: busy ? 'wait' : 'pointer' },
+                }, busy ? '…' : '发送'),
+            ),
+        );
+    }
+
+
+    // === KG_LICENSE_GATE_BEGIN ===
     /**
      * client/license-gate.js — Activation paywall overlay & license status context.
      * Note: real enforcement is server-side (dist/server/license.js). This component
@@ -11675,7 +12236,7 @@ function KaogongMainBounded(props) { return h(KgLicenseProvider, { base: (typeof
             // manifest、组件映射在 VIEW_ROUTES 三处各一份，新增视图必漏一处（声明漂移）。
             // 现在：新增视图 = view-registry 一条 + VIEW_ROUTES 一行。
             const NAV_GROUPS = buildNavGroups();
-            return h('div', { className: 'kg-page', role: 'main', 'aria-label': t('title') }, h('div', { className: 'kg-page-head' }, h('span', { className: 'kg-page-title' }, '📚 ' + t('title')), 
+            return h(React.Fragment, null, h('div', { className: 'kg-page', role: 'main', 'aria-label': t('title') }, h('div', { className: 'kg-page-head' }, h('span', { className: 'kg-page-title' }, '📚 ' + t('title')), 
             // v9：当前视图的职责文案来自 view-registry（单一事实源）——用户一眼知道「这页负责什么」，
             // 也让「视图元数据」有真实消费面（否则它只是一份无人读的清单）。
             (() => {
@@ -11690,7 +12251,7 @@ function KaogongMainBounded(props) { return h(KgLicenseProvider, { base: (typeof
             }, label)))))), h('div', { className: 'kg-page-body', style: { overflowY: 'auto', padding: '16px 20px' } }, 
             // cycle-24 P0-2：唯一分发点 —— 注册表驱动，未知视图渲染 null（导航只暴露已登记 id）
             // R9 保留：routeEl 经 h(Comp, props) 挂载（key 含 tick → 切换/重入干净重挂载）
-            routeEl));
+            routeEl)), h(AiTutorWidget, { base: channel && channel.base }));
         }
         /** 左栏面板图标（shell 事件委托接管点击/选中） */
         function KaogongPanelIcon({ size }) {

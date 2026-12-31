@@ -706,7 +706,7 @@ async function coreApi(path, params, post, method, wsRaw, port) {
             q = packHit;
             const rawAns = String(post.answer || '').trim();
             // Only actual non-empty submissions consume trial quota; blank auto-checks on skip are free
-            if (rawAns && !recordTrialCheck(q)) {
+            if (rawAns && !post.overtime && !recordTrialCheck(q)) {
                 return { error: '20 道免费试用已用完，解锁后可继续刷题', code: 'TRIAL_EXHAUSTED', licenseRequired: true, trialExhausted: true };
             }
         }
@@ -717,6 +717,11 @@ async function coreApi(path, params, post, method, wsRaw, port) {
         const letterSet = (s) => String(s == null ? '' : s).toUpperCase().replace(/[^A-Z]/g, '').split('').filter((c, i, a) => a.indexOf(c) === i).sort().join('');
         const rightRaw = String(q.correctAnswer || '').toUpperCase().trim();
         const isCorrect = answer === rightRaw || (letterSet(answer).length > 1 && letterSet(answer) === letterSet(rightRaw));
+        if (post.overtime) {
+            // Overtime continuation: grade for feedback only; do NOT touch score, history or wrong book.
+            const pr0 = domains.store.loadProgress(wsRaw || undefined);
+            return { isCorrect, correctAnswer: q.correctAnswer, analysis: q.analysis, wrongEvent: null, overtime: true, progress: { answered: pr0.answered || 0, correct: pr0.correct || 0, wrong: pr0.wrong || 0, rate: pr0.answered ? Math.round(pr0.correct / pr0.answered * 100) : 0 } };
+        }
         const progress = domains.store.loadProgress(wsRaw || undefined);
         if (post.label && !progress.label)
             progress.label = post.label;

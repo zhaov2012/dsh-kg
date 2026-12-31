@@ -104,6 +104,20 @@ export const name = CAPABILITIES.plugin.name;
 // 本 PR 只验证声明安全性，不改变任何现有行为（无工具/端点/视图变化）。
 export const inject = ['tools', 'llm'];
 export function apply(ctx) {
+    // Ensure the standalone fallback HTTP server is closed on plugin hot-reload/dispose,
+    // otherwise port 8410 keeps serving the OLD module closure after adopt() skips rebind.
+    if (ctx && typeof ctx.effect === 'function') {
+        ctx.effect(() => () => {
+            try {
+                const srv = runtime.server;
+                if (srv && typeof srv.close === 'function' && runtime.port === PREFERRED_PORT) {
+                    try { srv.closeAllConnections && srv.closeAllConnections(); } catch { }
+                    srv.close();
+                }
+            } catch { }
+            runtime.server = null;
+        });
+    }
     // 阶段 4（issue #4）：宿主 AI 能力桥（llm 已 inject，attachments 延迟取）——
     // 本代闭包持有；服务缺失时 bridge=null，server 层诚实降级，绝不拖垮插件加载。
     const aiBridge = createAiBridge(ctx);

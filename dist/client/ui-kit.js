@@ -318,6 +318,82 @@ export function RichText({ text: rawText, fontSize, maxHeight, splitItems }) {
         zoom ? React.createElement(QwLightbox, { src: zoom.url, alt: zoom.alt, onClose: () => setZoom(null) }) : null));
 }
 
+/** Lightweight Markdown renderer for reference documents (headings / tables / lists / quotes / bold / code). */
+function kgInlineMd(text) {
+    const parts = [];
+    const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+    let last = 0, m, i = 0;
+    const str = String(text || '');
+    while ((m = re.exec(str)) !== null) {
+        if (m.index > last) parts.push(str.slice(last, m.index));
+        if (m[1] != null) parts.push(React.createElement('strong', { key: 'b' + (i++), style: { fontWeight: 700, color: 'var(--text-primary,#1e293b)' } }, m[1]));
+        else parts.push(React.createElement('code', { key: 'c' + (i++), style: { fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace', fontSize: '0.92em', background: 'rgba(99,102,241,.1)', color: '#4338ca', padding: '1px 5px', borderRadius: 4 } }, m[2]));
+        last = m.index + m[0].length;
+    }
+    if (last < str.length) parts.push(str.slice(last));
+    return parts;
+}
+export function KgMarkdownDoc({ text, fontSize = 13 }) {
+    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    const blocks = [];
+    let i = 0, k = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (!trimmed) { i++; continue; }
+        if (/^\|.*\|$/.test(trimmed) && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())) {
+            const rows = [];
+            let j = i;
+            while (j < lines.length && /^\|.*\|$/.test(lines[j].trim())) {
+                if (j !== i + 1) rows.push(lines[j].trim().slice(1, -1).split('|').map(c => c.trim()));
+                j++;
+            }
+            const ths = (rows[0] || []).map((c, ci) => React.createElement('th', { key: ci, style: { textAlign: 'left', padding: '7px 10px', background: 'rgba(99,102,241,.09)', border: '1px solid rgba(148,163,184,.3)', fontWeight: 700, color: '#4338ca', whiteSpace: 'nowrap' } }, kgInlineMd(c)));
+            const trs = rows.slice(1).map((r, ri) => {
+                const cells = r.map((c, ci) => React.createElement('td', { key: ci, style: { padding: '6px 10px', border: '1px solid rgba(148,163,184,.25)', verticalAlign: 'top' } }, kgInlineMd(c)));
+                return React.createElement('tr', { key: ri }, cells);
+            });
+            const tbl = React.createElement('table', { style: { borderCollapse: 'collapse', width: '100%', fontSize: fontSize - 1, lineHeight: 1.6 } }, React.createElement('thead', null, React.createElement('tr', null, ths)), React.createElement('tbody', null, trs));
+            blocks.push(React.createElement('div', { key: 't' + (k++), style: { overflowX: 'auto', margin: '10px 0 14px' } }, tbl));
+            i = j; continue;
+        }
+        const hM = /^(#{1,4})\s+(.*)$/.exec(trimmed);
+        if (hM) {
+            const lvl = hM[1].length;
+            const st = lvl === 1
+                ? { fontSize: fontSize + 5, fontWeight: 800, margin: '4px 0 12px', color: '#4338ca' }
+                : lvl === 2
+                    ? { fontSize: fontSize + 2.5, fontWeight: 800, margin: '20px 0 8px', paddingBottom: 5, borderBottom: '2px solid rgba(99,102,241,.2)', color: '#4338ca' }
+                    : { fontSize: fontSize + 0.5, fontWeight: 700, margin: '14px 0 6px', color: '#1e40af' };
+            blocks.push(React.createElement(lvl === 1 ? 'h1' : lvl === 2 ? 'h2' : 'h3', { key: 'h' + (k++), style: st }, kgInlineMd(hM[2])));
+            i++; continue;
+        }
+        if (/^>\s?/.test(trimmed)) {
+            const q = [];
+            while (i < lines.length && /^>\s?/.test(lines[i].trim())) { q.push(lines[i].trim().replace(/^>\s?/, '')); i++; }
+            blocks.push(React.createElement('blockquote', { key: 'q' + (k++), style: { margin: '10px 0', padding: '8px 14px', borderLeft: '3px solid #6366f1', background: 'rgba(99,102,241,.06)', borderRadius: '0 8px 8px 0', color: 'var(--text-muted,#475569)', lineHeight: 1.75 } }, q.map((t, qi) => React.createElement('div', { key: qi }, kgInlineMd(t)))));
+            continue;
+        }
+        if (/^(?:[-*+]\s+|\d+[.、]\s*)/.test(trimmed)) {
+            const items = [];
+            while (i < lines.length && /^(?:[-*+]\s+|\d+[.、]\s*)/.test(lines[i].trim())) {
+                const t = lines[i].trim();
+                const ol = /^\d+/.test(t);
+                items.push({ ol, text: t.replace(/^(?:[-*+]\s+|\d+[.、]\s*)/, '') });
+                i++;
+            }
+            blocks.push(React.createElement('ul', { key: 'u' + (k++), style: { margin: '4px 0 10px', paddingLeft: 22, lineHeight: 1.8, listStyleType: 'disc' } },
+                items.map((it, ii) => React.createElement('li', { key: ii, style: { marginBottom: 3, listStyleType: it.ol ? 'decimal' : 'disc' } }, kgInlineMd(it.text)))));
+            continue;
+        }
+        const para = [trimmed];
+        i++;
+        while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|\||>\s?|[-*+]\s+|\d+[.、]\s*)/.test(lines[i].trim())) { para.push(lines[i].trim()); i++; }
+        blocks.push(React.createElement('p', { key: 'p' + (k++), style: { margin: '0 0 9px', lineHeight: 1.85 } }, kgInlineMd(para.join(' '))));
+    }
+    return React.createElement('div', { 'data-kg-md-doc': '1', style: { fontSize, color: 'var(--text-primary,#1e293b)' } }, blocks);
+}
+
 /** 图谱区通用样式（纯对象，无 hook） */
 export const G_BTN = { border: '1px solid rgba(148,163,184,.35)', background: 'transparent', color: 'var(--text-muted,#64748b)', borderRadius: 8, padding: '3px 9px', fontSize: 11, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' };
 export const G_BTN_ON = { background: 'rgba(99,102,241,.12)', borderColor: 'rgba(99,102,241,.5)', color: '#4f46e5', fontWeight: 700 };

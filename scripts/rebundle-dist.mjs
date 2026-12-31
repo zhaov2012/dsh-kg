@@ -6,6 +6,7 @@ const comboPath = clientDir + '/client.js';
 let combo = fs.readFileSync(comboPath, 'utf8');
 const modules = [
   { id: 'client/ui-kit', file: 'ui-kit.js' },
+  { id: 'client/view-registry', file: 'view-registry.js' },
   { id: 'client/question/question-kit', file: 'question/question-kit.js' },
   { id: 'client/views/study-view', file: 'views/study-view.js' },
   { id: 'client/views/plan-view', file: 'views/plan-view.js' },

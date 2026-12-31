@@ -369,6 +369,82 @@ function RichText({ text: rawText, fontSize, maxHeight, splitItems }) {
         zoom ? React.createElement(QwLightbox, { src: zoom.url, alt: zoom.alt, onClose: () => setZoom(null) }) : null));
 }
 
+/** Lightweight Markdown renderer for reference documents (headings / tables / lists / quotes / bold / code). */
+function kgInlineMd(text) {
+    const parts = [];
+    const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+    let last = 0, m, i = 0;
+    const str = String(text || '');
+    while ((m = re.exec(str)) !== null) {
+        if (m.index > last) parts.push(str.slice(last, m.index));
+        if (m[1] != null) parts.push(React.createElement('strong', { key: 'b' + (i++), style: { fontWeight: 700, color: 'var(--text-primary,#1e293b)' } }, m[1]));
+        else parts.push(React.createElement('code', { key: 'c' + (i++), style: { fontFamily: 'ui-monospace,SFMono-Regular,Menlo,monospace', fontSize: '0.92em', background: 'rgba(99,102,241,.1)', color: '#4338ca', padding: '1px 5px', borderRadius: 4 } }, m[2]));
+        last = m.index + m[0].length;
+    }
+    if (last < str.length) parts.push(str.slice(last));
+    return parts;
+}
+function KgMarkdownDoc({ text, fontSize = 13 }) {
+    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    const blocks = [];
+    let i = 0, k = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (!trimmed) { i++; continue; }
+        if (/^\|.*\|$/.test(trimmed) && i + 1 < lines.length && /^\|[\s:|-]+\|$/.test(lines[i + 1].trim())) {
+            const rows = [];
+            let j = i;
+            while (j < lines.length && /^\|.*\|$/.test(lines[j].trim())) {
+                if (j !== i + 1) rows.push(lines[j].trim().slice(1, -1).split('|').map(c => c.trim()));
+                j++;
+            }
+            const ths = (rows[0] || []).map((c, ci) => React.createElement('th', { key: ci, style: { textAlign: 'left', padding: '7px 10px', background: 'rgba(99,102,241,.09)', border: '1px solid rgba(148,163,184,.3)', fontWeight: 700, color: '#4338ca', whiteSpace: 'nowrap' } }, kgInlineMd(c)));
+            const trs = rows.slice(1).map((r, ri) => {
+                const cells = r.map((c, ci) => React.createElement('td', { key: ci, style: { padding: '6px 10px', border: '1px solid rgba(148,163,184,.25)', verticalAlign: 'top' } }, kgInlineMd(c)));
+                return React.createElement('tr', { key: ri }, cells);
+            });
+            const tbl = React.createElement('table', { style: { borderCollapse: 'collapse', width: '100%', fontSize: fontSize - 1, lineHeight: 1.6 } }, React.createElement('thead', null, React.createElement('tr', null, ths)), React.createElement('tbody', null, trs));
+            blocks.push(React.createElement('div', { key: 't' + (k++), style: { overflowX: 'auto', margin: '10px 0 14px' } }, tbl));
+            i = j; continue;
+        }
+        const hM = /^(#{1,4})\s+(.*)$/.exec(trimmed);
+        if (hM) {
+            const lvl = hM[1].length;
+            const st = lvl === 1
+                ? { fontSize: fontSize + 5, fontWeight: 800, margin: '4px 0 12px', color: '#4338ca' }
+                : lvl === 2
+                    ? { fontSize: fontSize + 2.5, fontWeight: 800, margin: '20px 0 8px', paddingBottom: 5, borderBottom: '2px solid rgba(99,102,241,.2)', color: '#4338ca' }
+                    : { fontSize: fontSize + 0.5, fontWeight: 700, margin: '14px 0 6px', color: '#1e40af' };
+            blocks.push(React.createElement(lvl === 1 ? 'h1' : lvl === 2 ? 'h2' : 'h3', { key: 'h' + (k++), style: st }, kgInlineMd(hM[2])));
+            i++; continue;
+        }
+        if (/^>\s?/.test(trimmed)) {
+            const q = [];
+            while (i < lines.length && /^>\s?/.test(lines[i].trim())) { q.push(lines[i].trim().replace(/^>\s?/, '')); i++; }
+            blocks.push(React.createElement('blockquote', { key: 'q' + (k++), style: { margin: '10px 0', padding: '8px 14px', borderLeft: '3px solid #6366f1', background: 'rgba(99,102,241,.06)', borderRadius: '0 8px 8px 0', color: 'var(--text-muted,#475569)', lineHeight: 1.75 } }, q.map((t, qi) => React.createElement('div', { key: qi }, kgInlineMd(t)))));
+            continue;
+        }
+        if (/^(?:[-*+]\s+|\d+[.、]\s*)/.test(trimmed)) {
+            const items = [];
+            while (i < lines.length && /^(?:[-*+]\s+|\d+[.、]\s*)/.test(lines[i].trim())) {
+                const t = lines[i].trim();
+                const ol = /^\d+/.test(t);
+                items.push({ ol, text: t.replace(/^(?:[-*+]\s+|\d+[.、]\s*)/, '') });
+                i++;
+            }
+            blocks.push(React.createElement('ul', { key: 'u' + (k++), style: { margin: '4px 0 10px', paddingLeft: 22, lineHeight: 1.8, listStyleType: 'disc' } },
+                items.map((it, ii) => React.createElement('li', { key: ii, style: { marginBottom: 3, listStyleType: it.ol ? 'decimal' : 'disc' } }, kgInlineMd(it.text)))));
+            continue;
+        }
+        const para = [trimmed];
+        i++;
+        while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|\||>\s?|[-*+]\s+|\d+[.、]\s*)/.test(lines[i].trim())) { para.push(lines[i].trim()); i++; }
+        blocks.push(React.createElement('p', { key: 'p' + (k++), style: { margin: '0 0 9px', lineHeight: 1.85 } }, kgInlineMd(para.join(' '))));
+    }
+    return React.createElement('div', { 'data-kg-md-doc': '1', style: { fontSize, color: 'var(--text-primary,#1e293b)' } }, blocks);
+}
+
 /** 图谱区通用样式（纯对象，无 hook） */
 const G_BTN = { border: '1px solid rgba(148,163,184,.35)', background: 'transparent', color: 'var(--text-muted,#64748b)', borderRadius: 8, padding: '3px 9px', fontSize: 11, cursor: 'pointer', fontFamily: 'inherit', whiteSpace: 'nowrap' };
 const G_BTN_ON = { background: 'rgba(99,102,241,.12)', borderColor: 'rgba(99,102,241,.5)', color: '#4f46e5', fontWeight: 700 };
@@ -675,7 +751,7 @@ class KaogongErrorBoundary extends React.Component {
     }
 }
 
-    __kgM('client/ui-kit', { h, React, KgZoomCtx, entries, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters, kgStorage, MOUNT_PATH, PORTS, APP_NAME, Stat, Bar, Card, kgDecodeEntities, kgCleanRichTextSpaces, splitStemItems, RichText, G_BTN, G_BTN_ON, G_TAG, G_CHIP, Sparkline, stageColor, alertColor, KV_TAG, KV_BTN, KV_TH, optionStyle, OptionRow, DIM_META, splitAnalysisOptions, AnalysisRichText, DimBlock, TagRow, KG_SOURCE_META, SourceBadge, KgLoad, KgErr, KgEmpty, KgChips, KaogongErrorBoundary })
+    __kgM('client/ui-kit', { h, React, KgZoomCtx, entries, kgOptionsOf, kgTypeLabel, kgIsMultiType, kgIsMultiQuestion, kgToggleLetters, kgStorage, MOUNT_PATH, PORTS, APP_NAME, Stat, Bar, Card, kgDecodeEntities, kgCleanRichTextSpaces, splitStemItems, RichText, KgMarkdownDoc, G_BTN, G_BTN_ON, G_TAG, G_CHIP, Sparkline, stageColor, alertColor, KV_TAG, KV_BTN, KV_TH, optionStyle, OptionRow, DIM_META, splitAnalysisOptions, AnalysisRichText, DimBlock, TagRow, KG_SOURCE_META, SourceBadge, KgLoad, KgErr, KgEmpty, KgChips, KaogongErrorBoundary })
 
     /* ════════════ 模块 client/question/question-lightbox（拓扑序依赖在前） ════════════ */
 /**
@@ -11424,80 +11500,98 @@ function NativeMethodView({ api, initialTopic, onGo }) {
     const [topics, setTopics] = React.useState(null);
     const [cur, setCur] = React.useState(null);
     const [err, setErr] = React.useState('');
-    const [openKey, setOpenKey] = React.useState('');
-    const [detailMap, setDetailMap] = React.useState({});
-    const toggleResult = React.useCallback(async (k, r) => {
-        if (openKey === k) { setOpenKey(''); return; }
-        setOpenKey(k);
-        if (!r || !r.refId || (r.kind !== 'pool' && r.kind !== 'hs13')) return;
-        if (detailMap[k]) return;
-        setDetailMap((m) => ({ ...m, [k]: { loading: true } }));
-        try {
-            const d = r.kind === 'pool'
-                ? await api('/pool/question?id=' + encodeURIComponent(r.refId))
-                : await api('/huasheng13/doc?file=' + encodeURIComponent(r.refId));
-            if (d && d.error) setDetailMap((m) => ({ ...m, [k]: { error: String(d.error) } }));
-            else setDetailMap((m) => ({ ...m, [k]: { kind: r.kind, data: d || {} } }));
-        } catch (e) { setDetailMap((m) => ({ ...m, [k]: { error: String((e && e.message) || e) } })); }
-    }, [api, openKey, detailMap]);
     const [loading, setLoading] = React.useState(true);
-    React.useEffect(() => {
-        let cancelled = false;
-        api('/methods').then((r) => {
-            if (cancelled)
-                return;
-            const list = Array.isArray(r.topics) ? r.topics.filter((t) => t && t.exists) : [];
-            setTopics(list);
-            // cycle-49：深链自动展开对应主题（图谱「读方法论」直达正文，不再停在空态）
-            const seed = String(initialTopic || '');
-            if (seed) {
-                const hit = list.find((t) => String(t.id) === seed || String(t.label) === seed);
-                if (hit) {
-                    api('/method?topic=' + encodeURIComponent(hit.id)).then((doc) => {
-                        if (!cancelled && doc && !doc.error)
-                            setCur(doc);
-                    }).catch(() => { });
-                }
-            }
-            setLoading(false);
-        }).catch((e) => { if (!cancelled) {
-            setErr(String((e && e.message) || e));
-            setLoading(false);
-        } });
-        return () => { cancelled = true; };
-    }, [api, initialTopic]);
-    const open = React.useCallback(async (t) => {
+    const [bodyLoading, setBodyLoading] = React.useState(false);
+    const cacheRef = React.useRef({});
+    const aliveRef = React.useRef(true);
+    React.useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
+
+    const loadTopic = React.useCallback(async (topicId) => {
+        if (!topicId) return;
         setErr('');
-        try {
-            const r = await api('/method?topic=' + encodeURIComponent(t.id));
-            if (r && r.error)
-                setErr(String(r.error));
-            else
-                setCur(r);
+        if (cacheRef.current[topicId] && cacheRef.current[topicId].content) {
+            setCur(cacheRef.current[topicId]);
+            return;
         }
-        catch (e) {
-            setErr(String((e && e.message) || e));
+        setBodyLoading(true);
+        try {
+            const d = await api('/method?topic=' + encodeURIComponent(topicId));
+            if (!aliveRef.current) return;
+            if (d && d.content) {
+                cacheRef.current[topicId] = d;
+                setCur(d);
+            } else {
+                setErr((d && d.error) || '该主题暂无正文');
+            }
+        } catch (e) {
+            if (aliveRef.current) setErr(String((e && e.message) || e));
+        } finally {
+            if (aliveRef.current) setBodyLoading(false);
         }
     }, [api]);
+
+    React.useEffect(() => {
+        let cancelled = false;
+        setLoading(true);
+        api('/methods').then((r) => {
+            if (cancelled) return;
+            const list = (r && Array.isArray(r.topics) ? r.topics : []).filter((t) => t && t.exists !== false);
+            setTopics(list);
+            setLoading(false);
+            // Auto-open: deep-link topic (supports both label & file base like xingce) or first topic.
+            const seed = String(initialTopic || '').trim().replace(/^skill:/, '').replace(/\.md$/, '');
+            const hit = (seed && list.find((t) => String(t.id) === seed || String(t.label) === seed || String(t.file || '').replace(/\.md$/, '') === seed)) || list[0];
+            if (hit) loadTopic(hit.id);
+            else if (!list.length) setErr('参考文档尚未入库，请到「📦 题库管理」确认 kaogong-skill 已安装。');
+        }).catch((e) => {
+            if (!cancelled) { setErr(String((e && e.message) || e)); setLoading(false); }
+        });
+        return () => { cancelled = true; };
+    }, [api, initialTopic, loadTopic]);
+
+    const activeId = cur ? String(cur.topic || '') : '';
+    const activeMeta = (topics || []).find((t) => String(t.id) === activeId) || null;
+    const displayTitle = activeMeta ? activeMeta.label : (cur ? String(cur.topic || '') : '');
+
     if (loading)
         return React.createElement(KgLoad, { flex: true });
-    if (err && !topics)
-        return React.createElement(KgErr, { msg: err, label: "\u65B9\u6CD5\u53C2\u8003\u52A0\u8F7D\u5931\u8D25" });
-    return (React.createElement("div", null,
-        React.createElement("div", { style: { display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 12, flexWrap: 'wrap' } },
-            React.createElement("span", { style: { fontWeight: 800, fontSize: 15 } }, "\uD83D\uDCD6 \u65B9\u6CD5\u53C2\u8003"),
-            React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-muted)' } }, "kaogong-skill \u5341\u4E3B\u9898\u53C2\u8003\u6587\u6863\uFF08\u884C\u6D4B/\u7533\u8BBA/\u804C\u6D4B/\u516C\u57FA\u2026\uFF09"),
-            onGo ? React.createElement("button", { className: "kg-navbtn", style: { marginLeft: 'auto', fontSize: 11, padding: '4px 10px' }, onClick: () => onGo('topics', { tab: 'method' }) }, "\uD83C\uDFAF \u53BB\u4E13\u9898\u00B7\u65B9\u6CD5\u8BBA\u4E3B\u533A \u203A") : null),
-        React.createElement("div", { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 } }, (topics || []).map((t) => (React.createElement("button", { key: t.id, className: "kg-navbtn", style: cur && cur.topic === t.id ? { background: 'rgba(99,102,241,.14)', borderColor: '#6366f1', color: '#4338ca', fontWeight: 700 } : undefined, onClick: () => open(t) }, t.label)))),
-        err ? React.createElement(KgErr, { msg: err, label: "\u8BFB\u53D6\u5931\u8D25" }) : null,
-        !cur && !err ? React.createElement(KgEmpty, { text: "\u70B9\u4E0A\u65B9\u4E3B\u9898\u6807\u7B7E\u8BFB\u53D6\u5BF9\u5E94\u53C2\u8003\u6587\u6863", pad: 20 }) : null,
-        cur ? (React.createElement(Card, { title: (cur.file || '') + '（' + String(cur.content || '').length + ' 字符）' },
-            React.createElement("div", { style: { fontSize: 12.5, lineHeight: 1.85, whiteSpace: 'pre-wrap' } }, cur.content))) : null));
+
+    const navCard = React.createElement('div', { style: { width: 168, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 5, position: 'sticky', top: 0 } },
+        (topics || []).map((t) => {
+            const on = activeId && (String(t.id) === activeId || (cur && String(t.id) === String(cur.topic)));
+            return React.createElement('button', {
+                key: t.id,
+                'data-kg-method-tab': t.id,
+                className: 'kg-navbtn' + (on ? ' on' : ''),
+                style: { textAlign: 'left', padding: '9px 12px', fontSize: 13, borderRadius: 9 },
+                onClick: () => loadTopic(t.id),
+            }, '📖 ' + t.label);
+        }),
+        onGo ? React.createElement('button', {
+            style: { marginTop: 8, fontSize: 11.5, padding: '8px 10px', borderRadius: 9, border: '1px dashed rgba(99,102,241,.4)', background: 'rgba(99,102,241,.06)', color: '#4338ca', cursor: 'pointer' },
+            onClick: () => onGo('topics', { tab: 'method' }),
+        }, '🎯 花生十三方法论 ›') : null);
+
+    const body = cur && cur.content
+        ? React.createElement('div', { 'data-kg-method-doc': displayTitle || activeId },
+            cur.title && cur.title !== displayTitle ? React.createElement('div', { style: { fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 } }, cur.title) : null,
+            React.createElement(KgMarkdownDoc, { text: cur.content, fontSize: 13.5 }))
+        : React.createElement(KgEmpty, { text: bodyLoading ? '正在加载正文…' : (err || '请选择左侧主题阅读') , pad: 30 });
+
+    return React.createElement('div', { 'data-kg-method-view': 'ready' },
+        React.createElement('div', { style: { marginBottom: 12, fontSize: 12, color: 'var(--text-muted)' } },
+            '行测 / 申论 / 职测 / 综应 / 公基 / 公文 / 面试 / 时政 / 报考 / 复盘 · 十主题备考参考，点击左侧直接切换'),
+        React.createElement('div', { style: { display: 'flex', gap: 16, alignItems: 'flex-start' } },
+            navCard,
+            React.createElement('div', { style: { flex: 1, minWidth: 0 } },
+                err && !cur ? React.createElement(KgErr, { msg: err, label: '读取失败' }) : null,
+                cur ? React.createElement(Card, { title: '📖 ' + (displayTitle || '') + ' · 参考全文' + (bodyLoading ? '（加载中…）' : '') }, body) : body)));
 }
 
     __kgM('client/views/plan-view', { kgAllocateByWeights, kgWarmupAllocation, kgWarmupMix, kgWarmupSummary, kgSnackAllocation, NativePlanView, NativeSearchView, NativeMethodView })
 
     /* ════════════ 模块 client/view-registry（拓扑序依赖在前） ════════════ */
+
 /** 导航分组 id（顺序即渲染顺序） */
 const NAV_GROUPS_META = [
     { id: 'learn', label: '学习' },
@@ -11544,7 +11638,7 @@ function buildNavGroups() {
         id: g.id,
         label: g.label,
         items: VIEW_META
-            .filter(v => v.group === g.id)
+            .filter(v => v.group === g.id && v.id !== 'graph' && v.id !== 'observability')
             .sort((a, b) => a.order - b.order)
             .map(v => [v.id, v.icon + ' ' + v.label]),
     })).filter(g => g.items.length > 0);
@@ -11580,6 +11674,7 @@ function auditViewMeta() {
     }
     return problems;
 }
+
     __kgM('client/view-registry', { NAV_GROUPS_META, VIEW_META, viewMeta, viewIds, buildNavGroups, domainOfViewMeta, auditViewMeta })
 
     /* ════════════ 模块 client/client（entry，factory 体原样内联） ════════════ */
@@ -12299,7 +12394,7 @@ function KaogongMainBounded(props) { return h(KgLicenseProvider, { base: (typeof
             // 不再在组件内手写 NAV_GROUPS 数组——此前「图标/标签/分组」在这里、能力声明在
             // manifest、组件映射在 VIEW_ROUTES 三处各一份，新增视图必漏一处（声明漂移）。
             // 现在：新增视图 = view-registry 一条 + VIEW_ROUTES 一行。
-            const NAV_GROUPS = buildNavGroups();
+            const NAV_GROUPS = buildNavGroups().map((g) => Object.assign({}, g, { items: g.items.filter(([id]) => id !== 'graph' && id !== 'observability') })).filter((g) => g.items.length > 0);
             return h(React.Fragment, null, h('div', { className: 'kg-page', role: 'main', 'aria-label': t('title') }, h('div', { className: 'kg-page-head' }, h('span', { className: 'kg-page-title' }, '📚 ' + t('title')), 
             // v9：当前视图的职责文案来自 view-registry（单一事实源）——用户一眼知道「这页负责什么」，
             // 也让「视图元数据」有真实消费面（否则它只是一份无人读的清单）。

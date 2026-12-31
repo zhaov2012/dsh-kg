@@ -21,7 +21,7 @@ export const pageRank = kernelPageRank;
  */
 // ── 能力清单（与 index.js / client.js / ui 实际注册保持同步）──
 export const CAPABILITIES = {
-    plugin: { id: 'kg', name: 'dsh-kg', version: '1.0.15', mode: 'offline-first' },
+    plugin: { id: 'kg', name: 'dsh-kg', version: '1.0.16', mode: 'offline-first' },
     // 宿主 UI 双入口（client 半注册；图谱与可观测面板消费此声明）
     entries: [
         { id: 'panel', kind: 'left-immersive', slots: ['sidebar.panellist', 'main'], desc: '左栏图标 + 中央全屏原生面板（同源路由渲染）' },
@@ -140,6 +140,7 @@ export const CAPABILITIES = {
         // cycle-58：知识检索页接入统一池检索（三源统一入口）——consumers 补 ui:search
         { method: 'GET', path: '/api/pool/search', label: '统一池跨源检索(去重聚合)', consumers: ['ui:pool', 'ui:search'], desc: '?q&limit → FTS5 trigram 命中 + 跨源去重聚合 + 源多样性轮转(rotation/sources)' },
         { method: 'GET', path: '/api/pool/question', label: '统一池单题聚合视图', consumers: ['ui:pool', 'ui:practice', 'ui:search'], desc: '?id=<canonical_id> → 一题+N 出处+关系邻居+五维 dims' },
+        { method: 'GET', path: '/api/pool/questions-by-ids', label: '统一池按题号批量取题(恢复原卷)', consumers: ['ui:practice'], desc: '?ids=c1,c2,... → 按输入顺序批量返回题目（断点续做恢复整卷）' },
         // cycle-62 收敛：原 /api/naoku/* 的 3 个「池没有等价能力」的语义下沉至此
         { method: 'GET', path: '/api/pool/kadians', label: '统一池考点清单/检索', consumers: ['ui:papers', 'ui:pool'], desc: '?q=<关键词>&limit → 有 q=按词检索（{kadian,category,module,count}）；无 q=分类清单（k 与 kadian 双写兼容旧形状）' },
         { method: 'GET', path: '/api/pool/by-kadian', label: '统一池按考点反查题目', consumers: ['ui:practice', 'ui:topics'], desc: '?kadian=<考点>&count → 按考点抽题（支持模糊匹配；原 /api/naoku/practice 语义）' },

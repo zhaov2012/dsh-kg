@@ -41,5 +41,6 @@ for (const mod of modules) {
   combo = combo.slice(0, afterMarker) + newBody + combo.slice(mEndIdx + 2);
   console.log('replaced', mod.id, 'exports', names.length, 'body chars', newBody.length);
 }
+combo = combo.replace("function __kgM(id, ex) { __kg_reg[id] = ex }", "function __kgM(id, ex) { __kg_reg[id] = ex; if (typeof window !== 'undefined') { window.__KGX = window.__KGX || {}; window.__KGX[id] = ex; } }");
 fs.writeFileSync(comboPath, combo, 'utf8');
 console.log('combo written', combo.length);

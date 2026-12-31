@@ -66,6 +66,7 @@ function resolveRetry(progress, q) {
     return item;
 }
 /** 路由：/api/memory(专项刷题记忆,cycle-15) /api/questions(sort=srs) /api/wrong /api/wrong/remove /api/stats；未命中返回 undefined */
+const MEMORY_MAX_PRACTICE = 256 * 1024;
 export function makeSrsApi({ repoRoot, store, pool, dataCtx }) {
     const { loadProgress, saveProgress } = store;
     /** v9：数据门上下文（抽题前确保该域已入库） */
@@ -105,8 +106,9 @@ export function makeSrsApi({ repoRoot, store, pool, dataCtx }) {
         catch {
             return { error: 'data 不可序列化' };
         }
-        if (size > 8192)
-            return { error: 'data 超过 8KB 上限（当前 ' + size + 'B）' };
+        const maxBytes = kind === 'practice' ? MEMORY_MAX_PRACTICE : 8192;
+        if (size > maxBytes)
+            return { error: 'data 超过 ' + Math.round(maxBytes / 1024) + 'KB 上限（当前 ' + size + 'B）' };
         const p = loadProgress(wsRaw);
         p.memory = (p.memory && typeof p.memory === 'object') ? p.memory : {};
         p.memory[kind] = { ...data, at: Date.now() };

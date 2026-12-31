@@ -154,14 +154,23 @@ export function Card({ title, children }) {
         title ? React.createElement("div", { style: { fontWeight: 700, fontSize: 13.5, marginBottom: 12 } }, title) : null,
         children));
 }
+// Normalize NBSP/full-width blank runs left from stripped <u> underline blanks so stems
+// never show huge gaps or line-break before "%". Pure display-layer cleanup (DB untouched).
+export function kgCleanRichTextSpaces(raw) {
+    let s = String(raw == null ? '' : raw);
+    s = s.replace(/（[ \u00a0\u3000]{2,}）|\([ \u00a0\u3000]{2,}\)/g, m => (m[0] === '（' ? '（　）' : '( )'));
+    s = s.replace(/\u00a0\u00a0+/g, '______');
+    s = s.replace(/\u3000\u3000+/g, '______');
+    s = s.replace(/\u00a0/g, ' ');
+    s = s.replace(/([^\n])[ ]{3,}/g, '$1  ');
+    s = s.replace(/\n[ ]+/g, '\n');
+    return s;
+}
 export function RichText({ text: rawText, fontSize, maxHeight }) {
     const [zoom, setZoom] = React.useState(null);
     const toImgUrl = (u) => /^kgimg:\/\//.test(u) ? MOUNT_PATH + '/api/kg-img?p=' + encodeURIComponent(u.replace(/^kgimg:\/\//, '')) : u;
     const src = String(rawText || '');
-    // cycle-21（issue #1）：xingcezhenti 题图占位 `【图:kgimg://90-图片/题目图/x.png】`
-    // 先改写为 markdown 形式（与既有 ![]() 渲染共用一条链路）——URL 指向 /api/kg-img?p=。
-    // 占位在落盘数据（进度/错题本）中保持中立形态：不含端口/挂载点，换挂载/换端口不失效。
-    const withImgs = src.replace(/【图:kgimg:\/\/([^\]】]+)】/g, (_f, rel) => `![](kgimg://${rel})`);
+    const withImgs = kgCleanRichTextSpaces(src).replace(/【图:kgimg:\/\/([^\]】]+)】/g, (_f, rel) => `![](kgimg://${rel})`);
     const parts = [];
     const re = /!\[([^\]]*)\]\(([^)]+)\)/g;
     let last = 0, m, n = 0;
@@ -173,12 +182,21 @@ export function RichText({ text: rawText, fontSize, maxHeight }) {
     }
     if (last < withImgs.length)
         parts.push({ t: 'text', k: 't' + (n++), v: withImgs.slice(last) });
+    // Keep inline formula images glued to adjacent text (e.g. "30" + "%" + "以上") via word-joiner U+2060
+    for (let i = 1; i < parts.length - 1; i++) {
+        if (parts[i].t === 'img' && /公式图\//.test(parts[i].src)) {
+            if (parts[i - 1].t === 'text') parts[i - 1].v = parts[i - 1].v.replace(/ +$/, '') + '\u2060';
+            if (parts[i + 1].t === 'text') parts[i + 1].v = '\u2060' + parts[i + 1].v.replace(/^ +/, '');
+        }
+    }
     const mh = maxHeight;
     return (React.createElement(React.Fragment, null,
         React.createElement("div", { style: { fontSize: fontSize || 12.5, lineHeight: 1.85, maxHeight: mh || 'none', overflowY: mh ? 'auto' : 'visible' } }, parts.map(pt => pt.t === 'img'
-        ? React.createElement("img", { key: pt.k, src: toImgUrl(pt.src), alt: pt.alt || '题目配图', loading: "lazy",
-            onClick: (e) => { e.stopPropagation(); setZoom({ url: toImgUrl(pt.src), alt: pt.alt }); }, title: '点击放大查看',
-            style: { maxWidth: '100%', maxHeight: 320, display: 'block', margin: '10px 0', borderRadius: 8, border: '1px solid rgba(148,163,184,.25)', cursor: 'zoom-in' }, onError: (e) => { if (e && e.target) {
+        ? React.createElement("img", { key: pt.k, src: toImgUrl(pt.src), alt: pt.alt || (/公式图\//.test(pt.src) ? '公式' : '题目配图'), loading: "lazy",
+            onClick: (e) => { e.stopPropagation(); setZoom({ url: toImgUrl(pt.src), alt: pt.alt }); }, title: /公式图\//.test(pt.src) ? undefined : '点击放大查看',
+            style: /公式图\//.test(pt.src)
+                ? { maxHeight: '1.5em', height: 'auto', width: 'auto', maxWidth: '95%', display: 'inline-block', verticalAlign: 'baseline', margin: '0 1px', borderRadius: 2, cursor: 'default' }
+                : { maxWidth: '100%', maxHeight: 320, display: 'block', margin: '10px 0', borderRadius: 8, border: '1px solid rgba(148,163,184,.25)', cursor: 'zoom-in' }, onError: (e) => { if (e && e.target) {
                 e.target.style.display = 'none';
                 if (e.target.parentNode && !e.target.parentNode.querySelector('.kg-img-fallback')) { const hint = document.createElement('span'); hint.className = 'kg-img-fallback'; hint.style.cssText = 'display:inline-block;margin:6px 0;padding:6px 10px;border-radius:8px;background:rgba(245,158,11,.1);border:1px dashed rgba(245,158,11,.45);color:#b45309;font-size:11.5px'; hint.textContent = '⚠ 配图加载失败，可到真题卷查看原卷'; e.target.parentNode.appendChild(hint); }
             } } })

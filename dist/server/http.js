@@ -58,6 +58,7 @@ import { upsertWrongEntry } from './reviewStore.js';
 import { createSearchRegistry } from './searchRegistry.js';
 // 阶段 4（issue #4 图片搜题）：图片识别域（AI 能力经 options.aiBridge 注入，零宿主包依赖）
 import { makeImageSearchApi } from './imageSearchApi.js';
+import { gateApiRequest, filterTrialQuestions, getLicenseState, buildLicensePublicStatus, activateWithCode, recordTrialCheck, isRepoOperationBlocked, drawTrialQuestions, isTrialPackQuestion, getTrialPack, signUnlockCodeLocal } from './license.js';
 /** T-022：Object.entries 在动态对象上会退化为 unknown，统一走此辅助保持 any 语义 */
 const entries = (o) => Object.entries(o || {});
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -572,6 +573,35 @@ function registerApiDomains() {
     });
 }
 async function handleApi(path, params, post, method, wsRaw, port) {
+    // License endpoints (always public: status + activation)
+    if (path === '/api/license/status' && method === 'GET') {
+        return buildLicensePublicStatus();
+    }
+    if (path === '/api/license/activate' && method === 'POST') {
+        return activateWithCode(post && (post.code || post.password));
+    }
+    // Seller-only unlock code signer (10-click hidden panel on module picker); private key lives outside plugin
+    if (path === '/api/license/gen-code' && method === 'POST') {
+        return signUnlockCodeLocal(post && post.machineId);
+    }
+    // Bundled trial pack for unactivated users (works out of the box, strict 20-question budget)
+    if (!getLicenseState().activated && method === 'GET' && (path === '/api/questions' || path === '/api/pool/questions')) {
+        const qs = drawTrialQuestions(params.get('module') || 'all', parseInt(params.get('count') || params.get('limit') || '10', 10));
+        const tr = buildLicensePublicStatus().trial;
+        return { questions: qs, count: qs.length, trial: tr, trialLimited: true, trialExhausted: tr.remaining <= 0 && qs.length === 0, hint: tr.remaining <= 0 && qs.length === 0 ? '20 道免费试用已用完，解锁后可继续刷题' : undefined };
+    }
+    // Hard license gate for unlicensed clients (trial mode enforced at route + data layer)
+    const gate = gateApiRequest(path, method, params, post);
+    if (gate) return gate;
+    if (isRepoOperationBlocked(path)) {
+        return { error: '未激活仅开放 20 题模块试用，题库下载/批量管理需先解锁（¥100 买断）', code: 'LICENSE_REQUIRED', licenseRequired: true };
+    }
+    const _licState = getLicenseState();
+    const _wrapTrialList = (out) => {
+        if (!out || _licState.activated || !Array.isArray(out.questions)) return out;
+        const f = filterTrialQuestions(out.questions, out.questions.length);
+        return { ...out, questions: f.questions, trialLimited: true, trial: { limit: f.limit, used: f.used, remaining: f.remaining } };
+    };
     // cycle-16 题库管理域（异步：git 作业控制面）——前置于域链，仅接管 /api/repos*
     if (path.startsWith('/api/repos')) {
         const r = await repoManager.handle(path, params, post, method);
@@ -583,10 +613,15 @@ async function handleApi(path, params, post, method, wsRaw, port) {
     for (const d of API_DOMAINS) {
         // 逐域 await：异步域（dataGate 按需摄入）必须被解析后再判 undefined
         const r = await d.handle(path, params, post, method, wsRaw);
-        if (r !== undefined)
+        if (r !== undefined) {
+            if (path === '/api/pool/questions' || path.startsWith('/api/tuxing/list') || path.startsWith('/api/pool/search')) {
+                if (r && Array.isArray(r.questions)) return _wrapTrialList(r);
+                if (r && Array.isArray(r.items)) return { ...r, items: getLicenseState().activated ? r.items : filterTrialQuestions(r.items, r.items.length).questions };
+            }
             return r;
+        }
     }
-    return await coreApi(path, params, post, method, wsRaw, port);
+    return _wrapTrialList(await coreApi(path, params, post, method, wsRaw, port));
 }
 /**
  * 核心端点（信标 / 抽题 / 判分 / 进度 / 图 / 能力 / 白盒）。
@@ -629,6 +664,7 @@ async function coreApi(path, params, post, method, wsRaw, port) {
          */
         return {
             app: APP_NAME,
+            license: buildLicensePublicStatus(),
             version: CAPABILITIES.plugin.version,
             port: Number(port) || 0,
             pid: process.pid,
@@ -658,7 +694,20 @@ async function coreApi(path, params, post, method, wsRaw, port) {
         return out;
     }
     if (path === '/api/check' && method === 'POST') {
-        const q = post.question;
+        let q = post.question;
+        if (!getLicenseState().activated) {
+            const packHit = getTrialPack().find(x => q && String(x.id) === String(q.id || ''));
+            if (!packHit) {
+                return { error: '试用仅限内置体验题，解锁后可练习全部题库', code: 'LICENSE_REQUIRED', licenseRequired: true };
+            }
+            // Always grade against server-side trial pack answer (never trust client-supplied correctAnswer)
+            q = packHit;
+            const rawAns = String(post.answer || '').trim();
+            // Only actual non-empty submissions consume trial quota; blank auto-checks on skip are free
+            if (rawAns && !recordTrialCheck(q)) {
+                return { error: '20 道免费试用已用完，解锁后可继续刷题', code: 'TRIAL_EXHAUSTED', licenseRequired: true, trialExhausted: true };
+            }
+        }
         if (!q || !q.correctAnswer)
             return { error: '缺少题目对象（需含 correctAnswer）' };
         const answer = (post.answer || '').toUpperCase().trim();
@@ -1047,6 +1096,21 @@ export function attachWebRoute(webServer, mountPath = '/dsh-kg', options = {}) {
         }
         if (rel.startsWith('/api/')) {
             // 图片端点走二进制流（T-018），不进 JSON 链路
+            if (rel === '/api/license/qr') {
+                try {
+                    const qrFile = resolve(PKG_ROOT, 'assets', 'payment-qr.jpg');
+                    if (exists(qrFile)) {
+                        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
+                        createReadStream(qrFile).pipe(res);
+                        return;
+                    }
+                } catch {}
+                res.writeHead(404); res.end(); return;
+            }
+            if (!getLicenseState().activated && ['/api/paper-img', '/api/naoku-img', '/api/tuxing-img', '/api/kg-img'].includes(rel)) {
+                finish(403, 'application/json; charset=utf-8', JSON.stringify({ error: '未解锁仅开放体验题（无图题），解锁后可查看原图', code: 'LICENSE_REQUIRED', licenseRequired: true }));
+                return;
+            }
             if (rel === '/api/paper-img') {
                 domains.paperApi.serveImage(params, res);
                 return;
@@ -1142,6 +1206,22 @@ function buildHttpServer(port) {
             }
             if (path.startsWith('/api/')) {
                 // 图片端点走二进制流（T-018），不进 JSON 链路
+                if (path === '/api/license/qr') {
+                    try {
+                        const qrFile = resolve(PKG_ROOT, 'assets', 'payment-qr.jpg');
+                        if (exists(qrFile)) {
+                            res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
+                            createReadStream(qrFile).pipe(res);
+                            return;
+                        }
+                    } catch {}
+                    res.writeHead(404); res.end(); return;
+                }
+                if (!getLicenseState().activated && ['/api/paper-img', '/api/naoku-img', '/api/tuxing-img', '/api/kg-img'].includes(path)) {
+                    res.writeHead(403, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: '未解锁仅开放体验题，解锁后可查看原图', code: 'LICENSE_REQUIRED', licenseRequired: true }));
+                    return;
+                }
                 if (path === '/api/paper-img') {
                     domains.paperApi.serveImage(params, res);
                     return;

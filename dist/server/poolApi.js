@@ -255,8 +255,20 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
             };
             const hasRaw = String(params.get('has') || '').trim();
             const count = Math.min(50, Math.max(1, parseInt(params.get('count') || params.get('limit') || '10')));
+            // Current affairs / politics: default to recent 3 years (query minYear overrides; minYear=0 disables).
+            const curYear = new Date().getFullYear();
+            const isShizheng = moduleName === '政治理论' || (!moduleName && /时政|时事政治/.test(category + ' ' + kadian)) || /时政|时事政治/.test(category);
+            const minYearParam = params.get('minYear');
+            const minYear = minYearParam != null && minYearParam !== ''
+                ? Math.max(0, parseInt(minYearParam, 10) || 0)
+                : (isShizheng ? curYear - 2 : 0);
+            const applyYear = minYear > 0;
             const where = [];
             const args = [];
+            if (applyYear) {
+                where.push('CAST(year AS INTEGER) >= ?');
+                args.push(minYear);
+            }
             if (moduleName) {
                 where.push('module = ?');
                 args.push(moduleName);
@@ -343,6 +355,7 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
              * category 的判据与主查询一致：`category` 或 `qtype` 任一等于该题型。
              */
             const imgPoolFilter = (r) => (!moduleName || String(r.module) === moduleName) &&
+                (!applyYear || Number(r.year || 0) >= minYear) &&
                 (!source || source === 'all' || String(r.source_id) === source) &&
                 (!kadian || String(r.kadian) === kadian) &&
                 (!category || String(r.category) === category || String(r.qtype) === category);
@@ -395,6 +408,13 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
                         added++;
                     }
                 }
+            }
+            if (!cand.length && applyYear) {
+                // Not enough recent-year candidates: relax the year window so the paper can still fill.
+                const relaxedWhere = where.filter((c) => c !== 'CAST(year AS INTEGER) >= ?');
+                const relaxedArgs = args.slice(1);
+                const rw = relaxedWhere.length ? 'WHERE ' + relaxedWhere.join(' AND ') : '';
+                cand = db.prepare(`SELECT canonical_id, source_id, module, kadian, qid, paper, stem, LENGTH(reasoning) AS dim_len FROM question ${rw} ORDER BY RANDOM() LIMIT 500`).all(...relaxedArgs);
             }
             if (!cand.length)
                 return {
@@ -500,8 +520,33 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
                 }
                 catch { /* 结果层补足失败 → 保留原结果 */ }
             }
+            if (applyYear && questions.length < count) {
+                try {
+                    const have = new Set(questions.map((q) => String(q.canonicalId || q.id || '')));
+                    // args correspond 1:1 except category / kadian / has clauses (multiple ? per push) -> rebuild via SQL with year<minYear and same simple filters
+                    const backWhere = ['CAST(year AS INTEGER) < ?']; const backArgs = [minYear];
+                    if (moduleName) { backWhere.push('module = ?'); backArgs.push(moduleName); }
+                    if (source && source !== 'all') { backWhere.push('source_id = ?'); backArgs.push(source); }
+                    if (category) { backWhere.push('(category = ? OR qtype = ?)'); backArgs.push(category, category); }
+                    if (kadian) { backWhere.push('(kadian = ? OR kadian LIKE ?)'); backArgs.push(kadian, '%' + kadian + '%'); }
+                    if (doneSet.size) {
+                        const doneArr = Array.from(doneSet).slice(0, 5000);
+                        backWhere.push('canonical_id NOT IN (' + doneArr.map(() => '?').join(',') + ')');
+                        backArgs.push(...doneArr);
+                    }
+                    const extraRows = db.prepare(`SELECT canonical_id FROM question WHERE ${backWhere.join(' AND ')} ORDER BY CAST(year AS INTEGER) DESC, RANDOM() LIMIT 100`).all(...backArgs);
+                    for (const er of extraRows) {
+                        if (questions.length >= count) break;
+                        const cid = String(er.canonical_id);
+                        if (have.has(cid)) continue;
+                        const d = poolQuestionDetail(db, cid);
+                        if (d) { questions.push(questionToLegacyRow(d)); have.add(cid); }
+                    }
+                }
+                catch { /* backfill best-effort */ }
+            }
             return {
-                questions, count: questions.length, source, module: moduleName, kadian,
+                questions, count: questions.length, source, module: moduleName, kadian, minYear: applyYear ? minYear : undefined,
                 strategy: '模块弱点（SRS 1/(rate+0.15)）× 多出处加成' + (doneSet.size ? ' × 去重（排除近 ' + doneDays + ' 天做对过的题）' : ''),
                 candidates: cand.length,
                 // v1.0.6 去重可观测：UI 可据此提示「已为你避开 N 道做过的题」
@@ -761,6 +806,23 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
          * 路径参数端点（`/api/pool/question/:id`）会因字面量不匹配而被判成
          * 「影子端点」（消费 ∧ ¬声明）→ 制造假漂移。
          * 教训同源：声明口径必须与运行态口径由同一常量派生。 */
+        // Batch hydrate by canonical ids in original order (used to resume an interrupted practice paper)
+        if (path === '/api/pool/questions-by-ids') {
+            const db = requireDb();
+            if (!db)
+                return { questions: [], error: '统一池未就绪' };
+            const raw = String(params.get('ids') || '').trim();
+            const ids = raw ? raw.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 200) : [];
+            const byId = new Map();
+            for (const id of ids) {
+                if (byId.has(id))
+                    continue;
+                const d = poolQuestionDetail(db, id);
+                if (d)
+                    byId.set(id, questionToLegacyRow(d));
+            }
+            return { questions: ids.map((id) => byId.get(id)).filter(Boolean), count: byId.size };
+        }
         if (path === '/api/pool/question') {
             const db = requireDb();
             if (!db)

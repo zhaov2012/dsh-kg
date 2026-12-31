@@ -806,6 +806,67 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
          * 路径参数端点（`/api/pool/question/:id`）会因字面量不匹配而被判成
          * 「影子端点」（消费 ∧ ¬声明）→ 制造假漂移。
          * 教训同源：声明口径必须与运行态口径由同一常量派生。 */
+        // Questions already practiced on a given local calendar date (plan review: view original questions, not redraw)
+        if (path === '/api/pool/done-by-date') {
+            const db = requireDb();
+            if (!db)
+                return { date: params.get('date') || '', count: 0, dates: {}, questions: [], records: [] };
+            const localDayOf = (iso) => {
+                const d = new Date(iso);
+                if (isNaN(d.getTime())) return '';
+                return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+            };
+            const wsKey = store && typeof store.wsKey === 'function' ? store.wsKey(wsRaw) : String(wsRaw || 'default');
+            if (params.get('summary') === '1') {
+                try {
+                    const since = new Date(Date.now() - 180 * 86400000).toISOString();
+                    const rows = db.prepare("SELECT canonical_id, at FROM study_event WHERE ws=? AND at>=? AND canonical_id IS NOT NULL AND canonical_id<>'' ORDER BY at ASC").all(wsKey, since);
+                    const seen = new Set();
+                    const dates = {};
+                    for (const r of rows) {
+                        const day = localDayOf(r.at);
+                        if (!day) continue;
+                        const k = day + '|' + r.canonical_id;
+                        if (seen.has(k)) continue;
+                        seen.add(k);
+                        dates[day] = (dates[day] || 0) + 1;
+                    }
+                    return { dates };
+                } catch (e) {
+                    return { dates: {}, error: String(e && e.message || e) };
+                }
+            }
+            const dateStr = String(params.get('date') || '').trim();
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr))
+                return { date: dateStr, count: 0, questions: [], records: [], error: 'date 须为 YYYY-MM-DD' };
+            const [yy, mm, dd] = dateStr.split('-').map(Number);
+            const startIso = new Date(yy, mm - 1, dd, 0, 0, 0, 0).toISOString();
+            const endIso = new Date(yy, mm - 1, dd + 1, 0, 0, 0, 0).toISOString();
+            let rows = [];
+            try {
+                rows = db.prepare("SELECT canonical_id, user_answer, correct_answer, is_correct, at FROM study_event WHERE ws=? AND at>=? AND at<? AND canonical_id IS NOT NULL AND canonical_id<>'' ORDER BY at ASC").all(wsKey, startIso, endIso);
+            } catch (e) {
+                return { date: dateStr, count: 0, questions: [], records: [], error: String(e && e.message || e) };
+            }
+            const order = [];
+            const recMap = new Map();
+            for (const r of rows) {
+                const id = String(r.canonical_id);
+                if (!recMap.has(id)) order.push(id);
+                recMap.set(id, { id, userAnswer: String(r.user_answer || ''), correctAnswer: String(r.correct_answer || ''), isCorrect: !!r.is_correct, at: r.at });
+            }
+            const records = order.map((id) => recMap.get(id));
+            const byId = new Map();
+            for (const id of order) {
+                const d = poolQuestionDetail(db, id);
+                if (d) byId.set(id, questionToLegacyRow(d));
+            }
+            const questions = order.map((id) => byId.get(id)).filter(Boolean);
+            const keepIds = new Set(questions.map((q) => String(q.id)));
+            const keptRecords = records.filter((r) => keepIds.has(String(r.id)));
+            const right = keptRecords.filter((r) => r.isCorrect).length;
+            return { date: dateStr, count: questions.length, right, wrong: questions.length - right, questions, records: keptRecords };
+        }
         // Batch hydrate by canonical ids in original order (used to resume an interrupted practice paper)
         if (path === '/api/pool/questions-by-ids') {
             const db = requireDb();

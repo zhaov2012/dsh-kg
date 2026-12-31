@@ -152,6 +152,14 @@ export function NativePlanView({ api, onGo }) {
     const [budgetBusy, setBudgetBusy] = React.useState(false);
     const [budgetMsg, setBudgetMsg] = React.useState('');
     const [budgetErr, setBudgetErr] = React.useState('');
+    const [doneDates, setDoneDates] = React.useState({});
+    React.useEffect(() => {
+        let cancelled = false;
+        Promise.resolve(api('/pool/done-by-date?summary=1')).then((r) => {
+            if (!cancelled && r && r.dates) setDoneDates(r.dates || {});
+        }).catch(() => { });
+        return () => { cancelled = true; };
+    }, [api, tick]);
     React.useEffect(() => {
         let cancelled = false;
         Promise.resolve(api('/progress')).then((d) => {
@@ -232,6 +240,8 @@ export function NativePlanView({ api, onGo }) {
     const selSched = sel ? (schedByDay.get(Number(sel.day)) || null) : null;
     const goPractice = (module) => { if (onGo && module)
         onGo('practice', { module }); };
+    const goReviewDate = (dateStr) => { if (onGo && dateStr)
+        onGo('practice', { reviewDate: dateStr }); };
     // 周期节奏跳转：practice 走模块刷题；exam=整卷答题模式；essay=申论
     // v1.0.6：essay 带 auto='1' —— 申论改为「自动挑一道没写过的题直入作答」
     // （用户诉求「申论也自动选题」；用户不必再自己在申论列表里挑题）。
@@ -392,12 +402,16 @@ export function NativePlanView({ api, onGo }) {
                             : d.content),
                     onGo && d.go
                         ? (d.go === 'practice'
-                            ? React.createElement("div", { style: { marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' } },
+                            ? (doneDates && doneDates[d.date] > 0
+                                ? React.createElement("div", { style: { marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' } },
+                                    React.createElement("button", { className: "kg-navbtn", "data-kg-review-day": d.date, style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#d97706)', color: '#fff', border: 0 }, onClick: () => goReviewDate(d.date), title: '这一天已经做过 ' + doneDates[d.date] + ' 道题：直接查看原题与解析，不重新抽题' }, '📖 查看当天做过的题（' + doneDates[d.date] + '） ›'),
+                                    React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goCycle(d, 'warmup'), title: '重新抽一套新题（不覆盖当天记录）' }, '🎲 再练一套新题 ' + cycleDailyBudget + ' 题 ›'))
+                                : React.createElement("div", { style: { marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' } },
                                 React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, 'data-kg-warmup-btn': String(cycleDailyBudget), onClick: () => goCycle(d, 'warmup'), title: '全模块保温 ' + cycleDailyBudget + ' 题：' + warmupSummary + '（题库抽题，按固定顺序 政治→常识→资料→判断→言语→数量）' }, '🔥 全模块保温 ' + cycleDailyBudget + ' 题 ›'),
                                 d.boost && Object.keys(d.boost).length
                                     ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700 }, onClick: () => goCycle(d, 'boost'), title: '主攻加深（额外题量，单独成卷）：' + (d.boostLabel || '') }, '🎯 主攻加深 ' + (d.boostLabel || '') + ' ›')
                                     : null,
-                                React.createElement("div", { style: { fontSize: 10, color: 'var(--text-faint)', lineHeight: 1.5 } }, '题库抽题 · 不走错题回炉'))
+                                React.createElement("div", { style: { fontSize: 10, color: 'var(--text-faint)', lineHeight: 1.5 } }, '题库抽题 · 不走错题回炉')))
                             : React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px', marginTop: 6 }, onClick: () => goCycle(d) }, d.goLabel)) : null)))),
             React.createElement("div", { 'data-kg-budget-box': '1', style: { marginTop: 12, padding: '10px 12px', border: '1px solid rgba(99,102,241,.22)', borderRadius: 10, background: 'rgba(99,102,241,.05)' } },
                 React.createElement("div", { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
@@ -527,6 +541,9 @@ export function NativePlanView({ api, onGo }) {
                                 React.createElement("span", { style: { fontSize: 11, fontWeight: 700, color: f.primary ? '#4338ca' : 'var(--text-muted)' } }, (f.suggested || 0) + ' 题'),
                                 onGo ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goPractice(f.module) }, '去练 ›') : null)))))
                         : null,
+                    (() => { const sd = (selSched && selSched.cycle && selSched.cycle.date) || (sel.cycle && sel.cycle.date) || ''; const n = sd && doneDates ? (doneDates[sd] || 0) : 0; return n > 0 ? React.createElement("div", { style: { marginTop: 12, padding: '10px 12px', borderRadius: 10, background: 'rgba(245,158,11,.10)', border: '1px solid rgba(245,158,11,.3)', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+                        React.createElement("span", { style: { fontSize: 12, color: '#92400e', fontWeight: 600, flex: 1 } }, '📅 ' + sd + ' 已做过 ' + n + ' 道题，点这里直接回看原题与解析（不重新抽题、不计时）'),
+                        React.createElement("button", { className: "kg-navbtn", "data-kg-review-detail": sd, style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#d97706)', color: '#fff', border: 0 }, onClick: () => goReviewDate(sd) }, '📖 查看当天做过的 ' + n + ' 题 ›')) : null; })(),
                     React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
                         selSched && selSched.examDay
                             ? React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#ef4444)', color: '#fff', border: 0 }, onClick: () => goCycle((selSched.cycle && selSched.cycle.go) ? selSched.cycle : { go: 'exam' }) }, '📝 整卷日 · 开整卷 ›')
@@ -588,6 +605,7 @@ export function NativePlanView({ api, onGo }) {
                 s && s.cycle && s.cycle.date
                     ? React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-faint)', marginBottom: 4 } }, s.cycle.date + ' ' + (s.cycle.weekday || '') + (s.cycle.theme ? ' · ' + s.cycle.theme : ''))
                     : null,
+                (() => { const cd = s && s.cycle && s.cycle.date; const n = cd && doneDates ? (doneDates[cd] || 0) : 0; return n > 0 ? React.createElement("button", { className: "kg-navbtn", "data-kg-review-day": cd, style: { fontSize: 10.5, padding: '3px 8px', marginBottom: 6, fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#d97706)', color: '#fff', border: 0 }, onClick: (e) => { e.stopPropagation(); goReviewDate(cd); }, onKeyDown: (e) => e.stopPropagation(), title: cd + ' 已做过 ' + n + ' 道题，点击直接回看原题与解析' }, '📖 已做 ' + n + ' 题 · 看原题 ›') : null; })(),
                 (d.tasks || []).slice(0, 3).map((t, ti) => (React.createElement("div", { key: ti, style: { fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: 2 } }, '· ' + t))),
                 s && Array.isArray(s.focus) && s.focus.length ? (React.createElement("div", { style: { marginTop: 8, paddingTop: 8, borderTop: '1px dashed rgba(148,163,184,.25)' } },
                     s.focus.slice(0, 3).map((f, fi) => (React.createElement("div", { key: fi, style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 } },

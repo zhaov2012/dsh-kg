@@ -11620,6 +11620,22 @@ function auditViewMeta() {
         const [minimized, setMinimized] = React.useState(false);
         const listRef = React.useRef(null);
         const dragRef = React.useRef(null);
+        const fabDragRef = React.useRef(null);
+        const suppressFabClickRef = React.useRef(false);
+        const [fabPos, setFabPos] = React.useState(() => {
+            try {
+                const saved = JSON.parse(localStorage.getItem('kg-ai-fab-pos') || 'null');
+                if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+                    return { x: Math.max(4, Math.min(window.innerWidth - 120, saved.x)), y: Math.max(4, Math.min(window.innerHeight - 48, saved.y)) };
+                }
+            } catch {}
+            return null;
+        });
+        React.useEffect(() => {
+            const onResize = () => setFabPos((prev) => prev ? { x: Math.max(4, Math.min(window.innerWidth - 120, prev.x)), y: Math.max(4, Math.min(window.innerHeight - 48, prev.y)) } : prev);
+            window.addEventListener('resize', onResize);
+            return () => window.removeEventListener('resize', onResize);
+        }, []);
         const baseRef = React.useRef(base);
         React.useEffect(() => { baseRef.current = base; }, [base]);
 
@@ -11756,7 +11772,37 @@ function auditViewMeta() {
                 const y = Math.max(8, Math.min(window.innerHeight - 60, ev.clientY - d.dy));
                 setPos({ left: x, top: y, right: 'auto', bottom: 'auto' });
             };
-            const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); dragRef.current = null; };
+            const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); dragRef.current = null; if (pos) setPos((p) => p); };
+            window.addEventListener('mousemove', mv);
+            window.addEventListener('mouseup', up);
+        };
+
+        const onFabDown = (e) => {
+            if (e.button !== 0) return;
+            const btn = e.currentTarget;
+            const r = btn.getBoundingClientRect();
+            fabDragRef.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height, x0: e.clientX, y0: e.clientY, moved: false, left: r.left, top: r.top };
+            const mv = (ev) => {
+                const d = fabDragRef.current;
+                if (!d) return;
+                if (!d.moved && Math.hypot(ev.clientX - d.x0, ev.clientY - d.y0) < 5) return;
+                d.moved = true;
+                const left = Math.max(4, Math.min(window.innerWidth - d.w - 4, ev.clientX - d.dx));
+                const top = Math.max(4, Math.min(window.innerHeight - d.h - 4, ev.clientY - d.dy));
+                d.left = left; d.top = top;
+                setFabPos({ x: left, y: top });
+            };
+            const up = () => {
+                window.removeEventListener('mousemove', mv);
+                window.removeEventListener('mouseup', up);
+                const d = fabDragRef.current;
+                fabDragRef.current = null;
+                if (d && d.moved) {
+                    suppressFabClickRef.current = true;
+                    setTimeout(() => { suppressFabClickRef.current = false; }, 120);
+                    try { localStorage.setItem('kg-ai-fab-pos', JSON.stringify({ x: d.left, y: d.top })); } catch {}
+                }
+            };
             window.addEventListener('mousemove', mv);
             window.addEventListener('mouseup', up);
         };
@@ -11764,9 +11810,10 @@ function auditViewMeta() {
         if (!open || minimized) {
             return h('button', {
                 'data-kg-ai-tutor-fab': '1',
-                onClick: () => { setOpen(true); setMinimized(false); },
-                title: 'AI 答疑：看不懂的解析直接问',
-                style: { position: 'fixed', right: 26, bottom: 26, zIndex: 9990, display: 'flex', alignItems: 'center', gap: 6, padding: '11px 16px', borderRadius: 999, border: 'none', background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', fontWeight: 700, fontSize: 13.5, cursor: 'pointer', boxShadow: '0 8px 24px rgba(99,102,241,0.38)' },
+                onMouseDown: onFabDown,
+                onClick: () => { if (suppressFabClickRef.current) return; setOpen(true); setMinimized(false); },
+                title: 'AI 答疑（按住可拖动到任意位置，单击打开）',
+                style: { position: 'fixed', ...(fabPos ? { left: fabPos.x, top: fabPos.y } : { right: 26, bottom: 64 }), zIndex: 9990, display: 'flex', alignItems: 'center', gap: 6, padding: '11px 16px', borderRadius: 999, border: 'none', background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', fontWeight: 700, fontSize: 13.5, cursor: 'grab', userSelect: 'none', touchAction: 'none', boxShadow: '0 8px 24px rgba(99,102,241,0.38)' },
             }, '🤖 AI 答疑', msgs.length ? h('span', { style: { background: 'rgba(255,255,255,0.25)', borderRadius: 10, padding: '0 6px', fontSize: 11 } }, msgs.filter((m) => m.role === 'assistant').length) : null);
         }
 
@@ -11774,7 +11821,7 @@ function auditViewMeta() {
             position: 'fixed', width: 440, maxWidth: 'calc(100vw - 24px)', height: Math.min(620, (typeof window !== 'undefined' ? window.innerHeight : 800) - 100),
             display: 'flex', flexDirection: 'column', background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 14, zIndex: 9991,
             boxShadow: '0 20px 50px rgba(15,23,42,0.22)', overflow: 'hidden',
-            ...(pos || { right: 24, bottom: 24 }),
+            ...(pos || (fabPos ? { left: Math.max(12, Math.min(window.innerWidth - 452, fabPos.x - 280)), top: Math.max(12, Math.min(window.innerHeight - 640, fabPos.y - 560)), right: 'auto', bottom: 'auto' } : { right: 24, bottom: 76 })),
         };
         const iconBtn = { border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 14, color: '#64748b', padding: '2px 5px' };
         const chips = ctxQ && useCtx

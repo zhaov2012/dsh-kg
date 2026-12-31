@@ -1562,6 +1562,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     const paperRef = React.useRef([]); // 与 paper 同源，供计时器/超时补判闭包读取最新值
     const [pos, setPos] = React.useState(0);
     const [answers, setAnswers] = React.useState({}); // 位置号 → 已提交答案字母（'' = 超时未答按 0 分）
+    React.useEffect(() => { answersRef.current = answers; }, [answers]);
     const [results, setResults] = React.useState({}); // 位置号 → /check 判分结果
     const resultsRef = React.useRef({});
     const [drafts, setDrafts] = React.useState({}); // 位置号 → 未提交的选项草稿
@@ -1596,7 +1597,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
         return undefined;
     }, [q, posNo, result, sel, module]);
     // 本次统计从已提交答案/判分结果派生：重答不重复计数，超时补判的未答题计入已答但不计对
-    const timedResults = Object.values(results).filter((r) => r && !r.overtime && !r.timeout);
+    const timedResults = Object.values(results).filter((r) => r && !r.overtime && !r.timedOutBlank);
     const stat = { done: Object.keys(answers).filter((k) => answers[k] != null).length, right: Object.values(results).filter((r) => r && r.isCorrect && !r.overtime && !r.timeout).length, timedDone: timedResults.length, timedRight: timedResults.filter((r) => r.isCorrect).length };
     const loadPaper = (list, timer, reviewList) => {
         const isRev = Array.isArray(reviewList);
@@ -1616,7 +1617,9 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
         setLeftSec(timer && timer.leftSec != null ? timer.leftSec : 0);
         setPaused(false);
         setTimeUp(false);
+        timeUpRef.current = false;
         setOverdueMsg(null);
+        drainingRef.current = false;
         setDraining(false);
         setSubmitErr('');
     };
@@ -1627,8 +1630,11 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     const [limitSec, setLimitSec] = React.useState(0);
     const [paused, setPaused] = React.useState(false);
     const [timeUp, setTimeUp] = React.useState(false);
+    const timeUpRef = React.useRef(false);
+    const answersRef = React.useRef({});
     const [overdueMsg, setOverdueMsg] = React.useState(null);
     const [draining, setDraining] = React.useState(false);
+    const drainingRef = React.useRef(false);
     const [submitErr, setSubmitErr] = React.useState('');
     // 开表旗标：openPaper 置位。补判 effect 只认它——挡住「setQ 已 commit 而 openPaper 尚未 commit」
     // 的瞬态（left=0 且 q=true），避免开卷瞬间误触发超时补判。
@@ -1657,13 +1663,46 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     // 归零补判：显式事件驱动（interval tick v<=1 时调用），不靠 leftSec==0 的 effect 监听——
     // React 会把 openPaper 的 setLimitSec/setLeftSec 拆成两次 commit（limit 先到、left 后到），
     // 瞬态 left=0 会误触发超时补判（离线测试抓到的真 bug）。
-    const drainRemaining = () => {
-        if (timeUp)
+    const drainRemaining = async () => {
+        if (timeUpRef.current || drainingRef.current)
             return;
+        drainingRef.current = true;
         setLeftSec(0);
         setPaused(false);
-        setOverdueMsg({ total: paperRef.current.length });
+        setDraining(true);
         setTimeUp(true);
+        timeUpRef.current = true;
+        const list = paperRef.current.slice();
+        const settledResults = { ...resultsRef.current };
+        const settledAnswers = { ...answersRef.current };
+        let okCount = 0;
+        const targets = [];
+        for (let i = 0; i < list.length; i++) {
+            const no = i + 1;
+            if (!settledResults[no]) targets.push([no, list[i]]);
+        }
+        const settledList = await Promise.all(targets.map(async ([no, item]) => {
+            try {
+                const r = await api('/check', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ question: item, answer: '', timeout: true }),
+                });
+                if (r && !r.error) return [no, { ...r, myAnswer: '', timeout: true, timedOutBlank: true, analysis: r.analysis || item.analysis }];
+            } catch { }
+            return null;
+        }));
+        for (const entry of settledList) {
+            if (!entry) continue;
+            settledAnswers[entry[0]] = '';
+            settledResults[entry[0]] = entry[1];
+            okCount++;
+        }
+        setAnswers({ ...settledAnswers });
+        setResults({ ...settledResults });
+        resultsRef.current = { ...settledResults };
+        drainingRef.current = false;
+        setDraining(false);
+        setOverdueMsg({ total: list.length, blank: okCount });
         setTimeout(() => { try { writeSnapRef.current && writeSnapRef.current(true); } catch { } }, 60);
     };
     const jumpTo = (i) => {
@@ -1953,6 +1992,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
         const p0 = Math.max(0, Math.min(list.length - 1, Number(snap.pos) || 0));
         setPos(p0);
         setTimeUp(!!snap.timeUp);
+        timeUpRef.current = !!snap.timeUp;
         snapLastSaveRef.current = 0;
         flushPendingRef.current = true;
         setResumeTip('restored');
@@ -2195,10 +2235,13 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
         draw('全部模块', srs);
     };
     const submit = async () => {
-        if (!q || !sel || busy)
+        if (!q || (!sel && !timeUp) || busy || draining)
+            return;
+        if (timeUpRef.current && !sel && result && !result.timedOutBlank)
             return;
         const no = posNo;
-        const ans = String(sel || '').split('').sort().join('');
+        const rawAns = retryPos[posNo] ? (drafts[posNo] || '') : (sel || '');
+        const ans = String(rawAns).split('').sort().join('');
         setBusy(true);
         setSubmitErr('');
         try {
@@ -2210,9 +2253,10 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
                 setSubmitErr('判分失败：' + String((r && r.error) || '服务无响应，请重试'));
                 return;
             }
-            const rr = timeUp ? { ...r, overtime: true } : r;
-            setAnswers((m) => ({ ...m, [no]: ans }));
-            setResults((m) => ({ ...m, [no]: rr }));
+            const rr = timeUpRef.current ? { ...r, overtime: true, timedOutBlank: false, isOvertimePractice: true } : r;
+            if (timeUpRef.current) setRetryPos((m) => ({ ...m, [no]: false }));
+            if (!timeUpRef.current) setAnswers((m) => ({ ...m, [no]: ans }));
+            setResults((m) => ({ ...m, [no]: { ...rr, myAnswer: ans } }));
             resultsRef.current = { ...resultsRef.current, [no]: rr };
         }
         catch (e) {
@@ -2229,6 +2273,13 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
         setResults((m) => { const n = { ...m }; delete n[no]; return n; });
         const rn = { ...resultsRef.current }; delete rn[no]; resultsRef.current = rn;
         setDrafts((m) => { const n = { ...m }; delete n[no]; return n; });
+    };
+    // Practice retry after timeout: clears only local display state so user can re-answer; submission uses overtime:true (no double progress/wrong-book)
+    const [retryPos, setRetryPos] = React.useState({});
+    const startRetryOvertimeAt = (no) => { setRetryPos((m) => ({ ...m, [no]: true })); setDrafts((m) => { const n = { ...m }; delete n[no]; return n; }); };
+    const startRetryOvertime = () => {
+        setRetryPos((m) => ({ ...m, [posNo]: true }));
+        setDrafts((m) => { const n = { ...m }; delete n[posNo]; return n; });
     };
     // 模块选择面板
     if (!module) {
@@ -2310,6 +2361,8 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
     const hasNext = pos < paper.length - 1 || nextOpen >= 0;
     // 选项正下方的作答区（afterOptions 槽）：提交按钮 / 未选提示 / 判分结果卡 + 翻题按钮
     // 与选项同属题目卡内部，不再把「提交判分」「下一题」散落在卡片外面的页面底部。
+    const isTimedOutBlank = !!(result && result.timedOutBlank && !retryPos[posNo]);
+    const retryingOvertime = !!(timeUp && retryPos[posNo] && !result?.isOvertimePractice);
     const answerActions = reviewDate
         ? React.createElement("div", { style: { marginTop: 12, paddingTop: 12, borderTop: '1px dashed rgba(148,163,184,.35)' } },
             React.createElement("div", { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10, fontSize: 12.5 } },
@@ -2322,6 +2375,28 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
                     ? React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => jumpTo(pos + 1) }, '下一题 →')
                     : React.createElement("span", { style: { fontSize: 12, color: '#059669', fontWeight: 700 } }, '已是当天最后一题'),
                 React.createElement("button", { style: KV_BTN, onClick: startFreshPractice }, '🎲 再练一套新题')))
+        : retryingOvertime
+        ? React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, flexWrap: 'wrap' } },
+            React.createElement("button", { className: "kg-navbtn on", disabled: busy || !(drafts[posNo] || ''), style: { padding: '9px ' + '22px', borderRadius: 10 }, onClick: submit }, busy ? '判分中…' : '✅ 提交判分'),
+            React.createElement("button", { style: KV_BTN, onClick: () => setRetryPos((m) => ({ ...m, [posNo]: false })) }, '取消练手'),
+            !(drafts[posNo] || '') ? React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-faint)' } }, '练手模式：只判对错看解析，不重复计入成绩和错题本') : null,
+            submitErr ? React.createElement("span", { style: { fontSize: 11.5, color: '#dc2626' } }, submitErr) : null)
+        : isTimedOutBlank
+        ? React.createElement("div", { "data-kg-timeout-blank-card": "1", style: { marginTop: 12, paddingTop: 12, borderTop: '1px dashed rgba(148,163,184,.35)' } },
+            React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 } },
+                React.createElement("span", { style: { fontSize: 14, fontWeight: 800, color: '#d97706' } }, '⏰ 超时未答（已判错）'),
+                React.createElement("span", { style: { ...KV_TAG, background: 'rgba(239,68,68,.12)', color: '#dc2626' } }, '📕 已计入错题本')),
+            React.createElement("div", { style: { display: 'flex', gap: 14, marginBottom: 10, fontSize: 12.5, flexWrap: 'wrap' } },
+                React.createElement("span", { style: { color: '#64748b', fontWeight: 700 } }, '你的答案 未作答'),
+                React.createElement("span", { style: { color: '#10b981', fontWeight: 700 } }, '正确答案 ' + (result.correctAnswer || result.answer || q.correctAnswer))),
+            !q.analysis ? React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)' } }, '该题无解析') : null,
+            React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap', alignItems: 'center' } },
+                React.createElement("button", { style: KV_BTN, disabled: pos <= 0, onClick: () => jumpTo(pos - 1) }, '← 上一题'),
+                hasNext
+                    ? React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => takeNext() }, '下一题 →')
+                    : null,
+                React.createElement("button", { "data-kg-retry-overtime": "1", style: KV_BTN, onClick: startRetryOvertime }, '✏️ 重做本题练手'),
+                onGoWrongbook ? React.createElement("button", { style: KV_BTN, onClick: onGoWrongbook }, '去错题本') : null))
         : !answered
         ? React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, flexWrap: 'wrap' } },
             React.createElement("button", { className: "kg-navbtn on", disabled: busy || draining || paused, style: { padding: '9px 22px', borderRadius: 10 }, onClick: submit }, busy || draining ? '判分中…' : '✅ 提交判分'),
@@ -2330,20 +2405,19 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
         : React.createElement("div", { style: { marginTop: 12, paddingTop: 12, borderTop: '1px dashed rgba(148,163,184,.35)' } },
             React.createElement(Card, { title: correct ? '✅ 回答正确' : '❌ 回答错误' },
                 React.createElement("div", { style: { display: 'flex', gap: 10, marginBottom: 10, fontSize: 12.5, flexWrap: 'wrap' } },
-                    React.createElement("span", { style: { color: correct ? '#10b981' : '#ef4444', fontWeight: 700 } }, '你的答案 ' + (String(sel || '') === '' ? '未作答' : String(sel || '').split('').join('、'))),
+                    React.createElement("span", { style: { color: correct ? '#10b981' : '#ef4444', fontWeight: 700 } }, '你的答案 ' + (String((result && result.myAnswer != null) ? result.myAnswer : (sel || '')) === '' ? '未作答' : String((result && result.myAnswer != null) ? result.myAnswer : (sel || '')).split('').join('、'))),
                     React.createElement("span", { style: { color: '#10b981', fontWeight: 700 } }, '正确答案 ' + (result.correctAnswer || result.answer || q.correctAnswer)),
-                    result.overtime ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.16)', color: '#b45309' } }, '⏰ 超时后作答 · 不计入分数') : null,
+                    result.overtime ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.16)', color: '#b45309' } }, '⏰ 练手作答 · 不计入成绩') : null,
                     result.wrongEvent ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.12)', color: '#6366f1' } }, result.wrongEvent.type === 'mastered' ? '🎉 错题已掌握' : result.wrongEvent.type === 'promoted' ? '⬆ 升箱至 ' + result.wrongEvent.box : '📕 已入错题本') : null),
                 !q.analysis ? React.createElement("div", { style: { fontSize: 12, color: 'var(--text-muted)' } }, '该题无解析') : null,
-                // 翻题按钮唯一出现处：结果卡底部（上一题 / 下一题 或 完成交卷 / 重答 / 错题本）
                 React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 14, flexWrap: 'wrap', alignItems: 'center' } },
                     React.createElement("button", { style: KV_BTN, disabled: pos <= 0, onClick: () => jumpTo(pos - 1) }, '← 上一题'),
                     hasNext && !allDone
                         ? React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => takeNext() }, '下一题 →')
                         : React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => redrawCurrent() }, '✅ 本卷已答完 · 再来一张'),
-                    !reviewDate ? React.createElement("button", { style: KV_BTN, onClick: redoCurrent }, '重答本题') : null,
+                    !timeUp ? React.createElement("button", { style: KV_BTN, onClick: redoCurrent }, '重答本题') : null,
                     onGoWrongbook ? React.createElement("button", { style: KV_BTN, onClick: onGoWrongbook }, '去错题本') : null),
-                allDone ? React.createElement("div", { style: { marginTop: 10, padding: '8px 12px', background: 'rgba(16,185,129,.1)', borderRadius: 8, fontSize: 12, color: '#059669' } }, '🎉 本卷（' + paperTotal + ' 题）已全部做完：限时成绩 对 ' + stat.timedRight + '/' + stat.timedDone + ' 题' + (timeUp ? '（超时后补做的题不计入分数）' : (stat.done > stat.right ? '，错题已入错题本' : ''))) : null));
+                allDone && !timeUp ? React.createElement("div", { style: { marginTop: 10, padding: '8px 12px', background: 'rgba(16,185,129,.1)', borderRadius: 8, fontSize: 12, color: '#059669' } }, '🎉 本卷（' + paperTotal + ' 题）已全部做完' + (stat.done > stat.right ? '，错题已入错题本' : '')) : null));
     // kg-UI-09：题目区不再被 780px 限宽压窄（用户报「显示面积太窄」）
     return (React.createElement("div", { style: { maxWidth: 1180 } },
             reviewDate ? React.createElement("div", { "data-kg-review-banner": "1", style: { margin: "0 0 10px", padding: "10px 14px", borderRadius: 10, background: "rgba(99,102,241,.08)", border: "1px solid rgba(99,102,241,.22)", color: "#4338ca", fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 } },
@@ -2380,8 +2454,8 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
                 current: pos, onJump: (i) => jumpTo(i),
                 // 答题卡数据源：answers 按位置号记录已提交答案（含超时未答的空串），flags 记录标记
                 answers: answers, flags: flags, onToggleFlag: (no) => setFlags((prev) => { const n = new Set(prev); if (n.has(no)) n.delete(no); else n.add(no); return n; }),
-                paperMeta: { subject: q.module || module }, selected: sel, right: result ? (result.correctAnswer || result.answer || q.correctAnswer) : undefined, revealed: reviewDate ? true : !!result, disabled: reviewDate ? true : (!!result || paused),
-                onSelect: (L) => { if (!result && !paused)
+                paperMeta: { subject: q.module || module }, selected: (retryingOvertime ? (drafts[posNo] || '') : sel), right: (result && !retryingOvertime) ? (result.correctAnswer || result.answer || q.correctAnswer) : undefined, revealed: reviewDate ? true : (retryingOvertime ? false : !!result), disabled: reviewDate ? true : (retryingOvertime ? false : (!!result || paused)),
+                onSelect: (L) => { if (retryingOvertime || (!result && !paused))
                     setDrafts((prev) => ({ ...prev, [posNo]: qIsMulti ? kgToggleLetters(prev[posNo] || '', L) : L })); },
                 afterOptions: answerActions }) }),
             paused && !allDone && !timeUp ? React.createElement("div", { style: { position: 'absolute', inset: 0, background: 'rgba(15,23,42,.88)', borderRadius: 14, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, color: '#fff', zIndex: 20 } },
@@ -2394,18 +2468,20 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
 
         timeUp && !allDone ? React.createElement("div", { "data-kg-timeout-banner": "1", style: { margin: '12px 0 4px', padding: '12px 16px', borderRadius: 12, background: 'rgba(245,158,11,.08)', border: '1px solid rgba(245,158,11,.35)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
             React.createElement("div", { style: { fontSize: 12.5, color: '#92400e', lineHeight: 1.7 } },
-                React.createElement("div", { style: { fontWeight: 800, fontSize: 13.5 } }, '⏰ 限时时间到 · 限时成绩已结算：答对 ' + stat.timedRight + ' / ' + stat.timedDone + ' 题'),
-                React.createElement("div", null, '还剩 ' + (paperTotal - stat.done) + ' 题未在限时内完成（未判 0 分、未入错题本）。你可以继续做完剩余题，超时后做的题只判对错给解析，不计入分数。')),
+                React.createElement("div", { style: { fontWeight: 800, fontSize: 13.5 } }, '⏰ 限时时间到 · 限时成绩：答对 ' + stat.timedRight + ' / ' + stat.timedDone + ' 题'),
+                React.createElement("div", null, draining ? '正在结算未完成的题目并计入错题本…' : '未做完的题已判错并计入错题本。你可以点击「重做本题练手」继续练习（练手不计分、不重复入错题本）。')),
             React.createElement("div", { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-                React.createElement("button", { "data-kg-continue-after-timeout": "1", style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => { const idx = paper.findIndex((_, i) => !results[i + 1]); if (idx >= 0) jumpTo(idx); } }, '▶ 接着做未完成的题'),
+                React.createElement("button", { "data-kg-continue-after-timeout": "1", style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, onClick: () => { const idx = paper.findIndex((_, i) => results[i + 1] && results[i + 1].timedOutBlank); if (idx >= 0) { jumpTo(idx); startRetryOvertimeAt(idx + 1); } } }, '✏️ 开始练手未做题'),
                 React.createElement("button", { style: KV_BTN, onClick: () => redrawCurrent() }, '再来一张新卷'))) : null,
-        timeUp && allDone ? React.createElement("div", { "data-kg-timeout-banner": "done", style: { margin: '12px 0 4px', padding: '10px 14px', borderRadius: 12, background: 'rgba(16,185,129,.08)', border: '1px solid rgba(16,185,129,.3)', fontSize: 12.5, color: '#065f46' } }, '⏰ 本卷已全部做完 · 限时成绩：答对 ' + stat.timedRight + ' / ' + stat.timedDone + ' 题（超时后作答不计分）') : null,
+        timeUp && allDone ? React.createElement("div", { "data-kg-timeout-banner": "done", style: { margin: '12px 0 4px', padding: '10px 14px', borderRadius: 12, background: 'rgba(16,185,129,.08)', border: '1px solid rgba(16,185,129,.3)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 12.5, color: '#065f46' } },
+            React.createElement("span", null, '⏰ 限时成绩：答对 ' + stat.timedRight + ' / ' + stat.timedDone + ' 题 · 超时未答的题已计入错题本'),
+            Object.values(results).some((r) => r && r.timedOutBlank) ? React.createElement("button", { style: KV_BTN, onClick: () => { const idx = paper.findIndex((_, i) => results[i + 1] && results[i + 1].timedOutBlank); if (idx >= 0) { jumpTo(idx); startRetryOvertimeAt(idx + 1); } } }, '✏️ 练手超时未做题') : null) : null,
         // Fixed bottom timer bar: stays visible regardless of scroll position
         !reviewDate ? React.createElement("div", { "data-kg-timer-bar": "sticky", style: { position: 'sticky', left: 0, width: '100%', boxSizing: 'border-box', marginTop: 12, bottom: 8, zIndex: 9980, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '9px 16px', background: 'var(--surface-card,#fff)', border: '1px solid rgba(99,102,241,.25)', borderRadius: 12, boxShadow: '0 4px 18px rgba(15,23,42,.12)' } },
             React.createElement("span", { style: { fontFamily: 'monospace', fontSize: 14, fontWeight: 800, color: timeUp ? '#b45309' : leftSec <= 60 ? '#ef4444' : 'var(--text-primary,#0f172a)' } }, timeUp ? '⏰ 限时已结束' : '⏱ ' + kgFormatClock(leftSec) + ' / ' + kgFormatClock(limitSec)),
             !allDone && !timeUp ? React.createElement("button", { style: KV_BTN, disabled: draining, onClick: () => setPaused((p) => !p) }, paused ? '▶ 继续' : '⏸ 暂停') : null,
-            React.createElement("span", { style: { fontSize: 11, color: 'var(--text-faint)' } }, timeUp ? '限时成绩已锁定（对 ' + stat.timedRight + '/' + stat.timedDone + '）· 超时作答不计分' : '限时 ' + Math.round(limitSec / 60) + ' 分钟（' + (srs ? 'SRS 卷 60s/题' : '55s/题') + '）· 超时立即结算可续做'),
-            React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)' } }, timeUp ? ('已做完 ' + stat.done + '/' + paperTotal + ' 题 · 限时对 ' + stat.timedRight + ' 题') : ('已答 ' + stat.done + '/' + paperTotal + ' 题 · 对 ' + stat.right))) : null,
+            React.createElement("span", { style: { fontSize: 11, color: 'var(--text-faint)' } }, timeUp ? '限时成绩已锁定（对 ' + stat.timedRight + '/' + stat.timedDone + '）· 超时未答已入错题本' : '限时 ' + Math.round(limitSec / 60) + ' 分钟（' + (srs ? 'SRS 卷 60s/题' : '55s/题') + '）· 超时未答判错入错题本'),
+            React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)' } }, timeUp ? ('限时答完 ' + stat.timedDone + ' 题 · 限时对 ' + stat.timedRight + ' 题') : ('已答 ' + stat.done + '/' + paperTotal + ' 题 · 对 ' + stat.right))) : null,
     ));
 
 }

@@ -697,6 +697,47 @@ async function coreApi(path, params, post, method, wsRaw, port) {
     }
     if (path === '/api/check' && method === 'POST') {
         let q = post.question;
+        if (!q || !q.correctAnswer)
+            return { error: '缺少题目对象（需含 correctAnswer）' };
+        if (post.timeout) {
+            // Timeout-unanswered question: count into wrong book + SRS (box down), without inflating answered/score or trial quota.
+            const pT = domains.store.loadProgress(wsRaw || undefined);
+            const sigT = srsHooks.upsertWrong(pT, q);
+            domains.store.saveProgress(wsRaw, pT);
+            const wsKeyT = domains.store.wsKey(wsRaw);
+            try {
+                const entryT = (pT.wrongBook || []).find((w) => w.sig === sigT);
+                if (entryT) {
+                    enqueueUserWrite(() => {
+                        try {
+                            upsertWrongEntry(wsKeyT, {
+                                ...entryT,
+                                canonicalId: String(q.id || '').startsWith('q:') ? String(q.id) : (entryT.canonicalId || ''),
+                                kadian: q.dims && q.dims.kadian,
+                                dims: q.dims,
+                                lastResult: 'wrong',
+                                srsDueAt: Number(entryT.lastAt || Date.now()),
+                                firstAt: entryT.firstAt || Number(entryT.lastAt || Date.now()),
+                                lapses: Number(entryT.lapses || 0) + 1,
+                            });
+                        }
+                        catch { }
+                    });
+                }
+                enqueueUserWrite(() => {
+                    try {
+                        putStudyEvent(poolDb(), {
+                            ws: wsKeyT, qid: String(q.qid || ''), canonicalId: String(q.id || '').startsWith('q:') ? String(q.id) : '',
+                            module: String(q.module || ''), kadian: String(q.dims && q.dims.kadian || ''), action: 'collected',
+                            userAnswer: '', correctAnswer: String(q.correctAnswer || ''), isCorrect: false, box: entryT && entryT.box != null ? Number(entryT.box) : 1, consecutive: 0,
+                        });
+                    }
+                    catch { }
+                });
+            }
+            catch { }
+            return { isCorrect: false, correctAnswer: q.correctAnswer, analysis: q.analysis, wrongEvent: { type: 'collected', sig: sigT }, timeout: true, progress: { answered: pT.answered || 0, correct: pT.correct || 0, wrong: pT.wrong || 0, rate: pT.answered ? Math.round(pT.correct / pT.answered * 100) : 0 } };
+        }
         if (!getLicenseState().activated) {
             const packHit = getTrialPack().find(x => q && String(x.id) === String(q.id || ''));
             if (!packHit) {

@@ -1069,11 +1069,6 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
                 React.createElement("div", { style: { fontSize: 22, fontWeight: 800 } }, '⏸ 计时已暂停'),
                 React.createElement("div", { style: { fontSize: 12.5, color: '#cbd5e1' } }, '题干与选项已遮挡，点击「继续」恢复作答'),
                 React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 22px' }, onClick: () => setPaused(false) }, '▶ 继续答题')) : null),
-        (lettersOnly && (stemHasImg || isTuxingType))
-            ? React.createElement("div", { style: { fontSize: 11.5, color: '#b45309', background: 'rgba(245,158,11,.08)', border: '1px solid rgba(245,158,11,.25)', borderRadius: 9, padding: '7px 10px', marginTop: 8 } }, optImgCount > 0
-                ? 'ℹ 该题选项配图已在题库数据源中收录 ' + optImgCount + ' 个，其余选项为纯字母——请结合题干图与解析推理作答。'
-                : 'ℹ 该题四个选项在题库数据源中为纯字母（选项配图未随上游收录）——请结合题干图与解析推理作答。')
-            : null,
         legacyNoImg && !lettersOnly
             ? React.createElement("div", { style: { fontSize: 11.5, color: 'var(--text-muted)', background: 'rgba(148,163,184,.08)', border: '1px dashed rgba(148,163,184,.3)', borderRadius: 9, padding: '7px 10px', marginTop: 8 } }, 'ℹ 该题引用了图表但题干未携带配图（修复前入库的历史错题，或原文即文字题）——可到「📚 真题卷」查看原卷完整配图。')
             : null,

@@ -821,7 +821,68 @@ export function TopicMethodHub({ api }) {
                 '上方花生十三体系同样需要先在「📦 题库管理」安装必选包 huasheng13，未装时上方会显示安装引导）'),
             showLegacy ? React.createElement(TopicMethodView, { key: 'topic-method-legacy', api: api }) : null)));
 }
-export function NativeEssayView({ api, initialType = '', initialAuto }) {
+
+// Exam timer helpers for Shenlun (Zhejiang A/B/C: 3 questions 150 min; Guokao: 5 questions 180 min)
+export function kgEssayFmtTime(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return (h > 0 ? pad(h) + ':' : '') + pad(m) + ':' + pad(r);
+}
+export function kgEssayScoreOf(q) {
+    if (q && q.score != null && Number(q.score) > 0) return Number(q.score);
+    const m = String((q && q.stem) || '').match(/[（(]\s*(\d+)\s*分\s*[)）]/);
+    return m ? Number(m[1]) : 20;
+}
+export function kgEssaySuggestMin(q) {
+    const sc = kgEssayScoreOf(q);
+    if (sc >= 50) return 60;
+    if (sc >= 35) return 40;
+    if (sc >= 30) return 30;
+    if (sc >= 20) return 22;
+    if (sc >= 15) return 18;
+    return 15;
+}
+export function kgEssayPaperRules(region, paperType) {
+    if (region === '国考') {
+        const note = paperType === '行政执法'
+            ? '国考行政执法卷：5 题 180 分钟，侧重基层执法实务与应用文（最后一题为公文/长应用文或大作文，35 分左右）。'
+            : paperType === '地市级'
+                ? '国考地市级卷：5 题 180 分钟，最后一题通常为大作文（35 分）。'
+                : '国考副省级卷：5 题 180 分钟，材料宏观、综合分析与大作文（35 分）要求高。';
+        return { region: '国考', paperType: paperType || '副省级', questionCount: 5, minutes: 180, fullScore: 100, note };
+    }
+    return {
+        region: '浙江', paperType: paperType || 'A类', questionCount: 3, minutes: 150, fullScore: 100,
+        note: '浙江省考申论 A/B/C 卷：3 题 150 分钟（满分 100），比国考少 2 题、短 30 分钟，小题+应用文+大作文（50 分）节奏更紧凑。',
+    };
+}
+
+export function KgEssayTimerBar({ title, remaining, elapsed, running, timeUp, extra, onToggle, onPreset, presets, right }) {
+    const danger = !timeUp && remaining <= 120;
+    return React.createElement('div', {
+        'data-kg-essay-timer': title || '1',
+        style: {
+            position: 'sticky', bottom: 8, zIndex: 9980, boxSizing: 'border-box', width: '100%',
+            display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap',
+            padding: '10px 16px', borderRadius: 12,
+            background: 'var(--surface-card,#fff)', color: 'var(--text-primary,#0f172a)',
+            border: '1.5px solid ' + (danger ? '#ef4444' : 'rgba(99,102,241,.4)'),
+            boxShadow: '0 6px 24px rgba(15,23,42,.16)',
+        },
+    },
+        React.createElement('span', { style: { fontSize: 20, fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: timeUp ? '#dc2626' : danger ? '#ef4444' : '#4f46e5' } },
+            timeUp ? '⏰ 已到时' : '⏱ ' + kgEssayFmtTime(remaining)),
+        React.createElement('span', { style: { fontSize: 12, color: 'var(--text-muted)' } }, '已用时 ' + kgEssayFmtTime(elapsed) + (extra || '')),
+        onToggle ? React.createElement('button', { style: { ...KV_BTN, padding: '4px 12px' }, 'data-kg-essay-pause': '1', onClick: onToggle }, running ? '⏸ 暂停' : '▶ 继续计时') : null,
+        presets ? React.createElement('span', { style: { display: 'inline-flex', gap: 4, flexWrap: 'wrap' } }, presets.map((p) =>
+            React.createElement('button', { key: p.label, style: { ...KV_BTN, fontSize: 11, padding: '2px 8px' }, onClick: () => onPreset && onPreset(p.min) }, p.label))) : null,
+        right ? React.createElement('span', { style: { marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } }, right) : null);
+}
+
+export function NativeEssayView({ api, initialType = '', initialAuto, initialMode = '', initialRegion = '', initialPaperType = '', initialPaperId = '' }) {
+    const [mode, setMode] = React.useState(initialMode === 'paper' ? 'paper' : 'list');
+    const [regionFilter, setRegionFilter] = React.useState(initialRegion === '浙江' || initialRegion === '国考' ? initialRegion : '');
     const [type, setType] = React.useState(initialType || '');
     const [list, setList] = React.useState(null);
     const [cur, setCur] = React.useState(null);
@@ -830,69 +891,72 @@ export function NativeEssayView({ api, initialType = '', initialAuto }) {
     const [busy, setBusy] = React.useState(false);
     const [essayErr, setEssayErr] = React.useState('');
     const [loadingMore, setLoadingMore] = React.useState(false);
-    const [paperDetail, setPaperDetail] = React.useState(null); // v1.7：材料区
+    const [paperDetail, setPaperDetail] = React.useState(null);
     const [showMaterials, setShowMaterials] = React.useState(true);
-    // cycle-14 体验：申论草稿本地暂存（localStorage，按 paperId:no 键）——误关/切题不丢作答
+    const [singleLeft, setSingleLeft] = React.useState(20 * 60);
+    const [singleElapsed, setSingleElapsed] = React.useState(0);
+    const [singleRunning, setSingleRunning] = React.useState(true);
+    const [submitElapsed, setSubmitElapsed] = React.useState(0);
+    const [pkRegion, setPkRegion] = React.useState(initialRegion === '国考' ? '国考' : '浙江');
+    const [pkType, setPkType] = React.useState(initialPaperType || (initialRegion === '国考' ? '副省级' : 'A类'));
+    const [pkPaperList, setPkPaperList] = React.useState([]);
+    const [pkPaperId, setPkPaperId] = React.useState(initialPaperId || '');
+    const [pkPaper, setPkPaper] = React.useState(null);
+    const [pkPos, setPkPos] = React.useState(0);
+    const [pkAnswers, setPkAnswers] = React.useState({});
+    const [pkResults, setPkResults] = React.useState({});
+    const [pkBusy, setPkBusy] = React.useState('');
+    const [pkLeft, setPkLeft] = React.useState(150 * 60);
+    const [pkElapsed, setPkElapsed] = React.useState(0);
+    const [pkRunning, setPkRunning] = React.useState(false);
+    const [pkDone, setPkDone] = React.useState(false);
+    const [pkSummary, setPkSummary] = React.useState(null);
+    const [pkErr, setPkErr] = React.useState('');
+    const [pkShowMats, setPkShowMats] = React.useState(true);
+    const [collapsedMats, setCollapsedMats] = React.useState({});
+    const toggleMat = (no) => setCollapsedMats((m) => ({ ...m, [no]: !m[no] }));
+    const [hlNo, setHlNo] = React.useState(0);
+    const matRefs = React.useRef({});
+
     const essayDraftKey = (q) => 'kg-essay-draft:' + (q && (q.id || (q.paperId + ':' + q.no)) || 'unknown');
     const readDraft = (q) => kgStorage.get(essayDraftKey(q));
     const writeDraft = (q, v) => { v ? kgStorage.set(essayDraftKey(q), v) : kgStorage.remove(essayDraftKey(q)); };
-    // cycle-14：材料逐份折叠（用户诉求：全局折叠保留之外，材料 1/2/3/4 可单独折叠展开）
-    const [collapsedMats, setCollapsedMats] = React.useState({});
-    const toggleMat = (no) => setCollapsedMats((m) => ({ ...m, [no]: !m[no] }));
-    // T-021：材料-题目联动（点关联段号 → 滚动并高亮；若目标材料处于折叠态先自动展开）
-    const [hlNo, setHlNo] = React.useState(0);
-    const matRefs = React.useRef({});
     const jumpToMaterial = (no) => {
         setShowMaterials(true);
-        setCollapsedMats((m) => (m[no] ? { ...m, [no]: false } : m)); // 折叠中的关联材料自动展开，否则滚过去看不到正文
+        setPkShowMats(true);
+        setCollapsedMats((m) => (m[no] ? { ...m, [no]: false } : m));
         setHlNo(no);
-        setTimeout(() => {
-            const el = matRefs.current[no];
-            if (el && el.scrollIntoView)
-                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 160);
+        setTimeout(() => { const el = matRefs.current[no]; if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 160);
     };
-    /** 把「材料 1、材料 3」解析成段号数组 */
     const parseMatNos = (txt) => {
         const out = [];
-        for (const m of String(txt || '').matchAll(/材料\s*(\d+)/g))
-            out.push(+m[1]);
+        for (const m of String(txt || '').matchAll(/材料\s*(\d+)/g)) out.push(+m[1]);
         return out;
     };
-    /**
-     * 是否为主观题（申论/大作文）——决定是否显示「你的作答」文本域。
-     *
-     * 判据（cycle-62）：有作答要求 requirement（申论「不超过 800 字」这类），
-     * 或**没有任何 A–D 选项**（主观题靠文字作答）。
-     * 反例（行测选择题）：有四选项 → 不显示 textarea（选项交互在 QwQuestionCard 里）。
-     */
     const hasEssayForm = (q) => {
-        if (!q)
-            return false;
-        if (String(q.requirement || '').trim())
-            return true;
-        const opts = kgOptionsOf(q && q.options);
-        const letters = Object.keys(opts);
+        if (!q) return false;
+        if (String(q.requirement || '').trim()) return true;
+        const letters = Object.keys(kgOptionsOf(q && q.options));
         return !letters.some(k => /^[A-Da-d]$/.test(k));
     };
     const ESSAY_PAGE = 40;
-    const load = React.useCallback((t) => {
+    const listQs = 'region=' + encodeURIComponent(regionFilter) + (type ? '&type=' + encodeURIComponent(type) : '');
+    const load = React.useCallback((t, reg) => {
+        const r = reg !== undefined ? reg : regionFilter;
         setType(t);
-        setList(null);
-        setCur(null);
-        setResult(null);
-        setEssayErr('');
-        api('/essay/list?limit=' + ESSAY_PAGE + (t ? '&type=' + encodeURIComponent(t) : '')).then((d) => {
+        if (reg !== undefined) setRegionFilter(r);
+        setList(null); setCur(null); setResult(null); setEssayErr('');
+        const q = (t ? '&type=' + encodeURIComponent(t) : '') + (r ? '&region=' + encodeURIComponent(r) : '');
+        api('/essay/list?limit=' + ESSAY_PAGE + q).then((d) => {
             if (d && d.error) { setEssayErr(String(d.error)); setList({ questions: [] }); }
             else setList(d);
         }).catch((e) => { setEssayErr(String((e && e.message) || e)); setList({ questions: [] }); });
-    }, [api]);
+    }, [api, regionFilter]);
     const loadMoreEssay = React.useCallback(async () => {
         if (loadingMore || !list) return;
-        setLoadingMore(true);
-        setEssayErr('');
+        setLoadingMore(true); setEssayErr('');
         try {
-            const d = await api('/essay/list?limit=' + ESSAY_PAGE + '&offset=' + (list.questions || []).length + (type ? '&type=' + encodeURIComponent(type) : ''));
+            const d = await api('/essay/list?limit=' + ESSAY_PAGE + '&offset=' + (list.questions || []).length + '&' + listQs);
             if (d && d.error) setEssayErr(String(d.error));
             else {
                 const seen = new Set((list.questions || []).map((q) => q.paperId + ':' + q.no));
@@ -901,173 +965,321 @@ export function NativeEssayView({ api, initialType = '', initialAuto }) {
             }
         } catch (e) { setEssayErr(String((e && e.message) || e)); }
         finally { setLoadingMore(false); }
-    }, [api, list, loadingMore, type]);
-    React.useEffect(() => { load(initialType || ''); }, [load]);
-    /**
-     * v1.0.6（用户诉求「申论也自动选题」）：把「打开某题」的六步收敛成一个函数。
-     * 列表点击与自动选题**共用同一路径**——两处各写一遍状态重置必然漂移
-     * （行测整卷 kg-UI-16 自动开考就是这么收敛的，同族做法）。
-     */
+    }, [api, list, loadingMore, listQs]);
+    React.useEffect(() => { load(initialType || '', regionFilter); }, []);
+
     const openEssay = React.useCallback((q) => {
-        if (!q)
-            return;
-        setCur(q);
-        setAnswer(readDraft(q));
-        setResult(null);
-        setPaperDetail(null);
-        setShowMaterials(true);
-        setCollapsedMats({});
+        if (!q) return;
+        setCur(q); setAnswer(readDraft(q)); setResult(null); setPaperDetail(null);
+        setShowMaterials(true); setCollapsedMats({});
+        setSingleLeft(kgEssaySuggestMin(q) * 60); setSingleElapsed(0); setSingleRunning(true); setSubmitElapsed(0);
         api('/paper?id=' + encodeURIComponent(q.paperId)).then((d) => setPaperDetail(d)).catch(() => setPaperDetail({ materials: [] }));
     }, [api]);
-    /**
-     * 申论自动选题（一次性守卫，与行测整卷同一模式）：
-     * 带 `initialAuto` 进来 → 列表就绪即自动打开第一题，用户不必自己在列表里点。
-     * 服务端 /api/essay/list 已按「写过的不再推」过滤（doneIds），故第一条通常是没写过的。
-     * 守卫保证：用户点「← 返回题目列表」后不会又被弹回题里（只自动一次）。
-     */
     const essayAutoRef = React.useRef(false);
     React.useEffect(() => {
-        if (!initialAuto)
-            return;
-        if (essayAutoRef.current)
-            return;
+        if (!initialAuto || mode !== 'list' || essayAutoRef.current) return;
         const qs = (list && list.questions) || [];
-        if (!qs.length)
-            return;
+        if (!qs.length) return;
         essayAutoRef.current = true;
         openEssay(qs[0]);
-    }, [initialAuto, list, openEssay]);
+    }, [initialAuto, mode, list, openEssay]);
+    React.useEffect(() => {
+        if (!cur || !singleRunning || result) return;
+        const t = setInterval(() => { setSingleLeft((s) => s - 1); setSingleElapsed((s) => s + 1); }, 1000);
+        return () => clearInterval(t);
+    }, [cur, singleRunning, result]);
+
+    const gradeOne = async (q, text) => {
+        const isArticle = (kgEssayScoreOf(q) || 0) >= 35 || /文章|议论文|自拟标题|联系实际/.test(q.stem || '');
+        const r = await api(isArticle ? '/essay/article' : '/essay/grade', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ paperId: q.paperId, no: q.no, answer: text, requirement: q.requirement }),
+        });
+        return { ...r, isArticle };
+    };
     const submit = async () => {
-        if (!answer.trim() || !cur)
-            return;
+        if (!answer.trim() || !cur) return;
         setBusy(true);
         try {
-            // 大作文（分值≥35 或题干含「文章/议论文/自拟标题」）走结构论证制评分
-            const isArticle = (cur.score || 0) >= 35 || /文章|议论文|自拟标题|联系实际/.test(cur.stem || '');
-            const r = await api(isArticle ? '/essay/article' : '/essay/grade', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ paperId: cur.paperId, no: cur.no, answer, requirement: cur.requirement }),
-            });
-            setResult({ ...r, isArticle });
-            // cycle-14：提交评分成功 → 清掉该题草稿（评分结果页已留存内容，重答从零开始）
-            if (!r || !r.error) {
-                setEssayErr('');
-                kgStorage.remove(essayDraftKey(cur));
-            } else setEssayErr(String(r.error));
-        }
-        catch (e) { setEssayErr(String((e && e.message) || e)); }
-        finally {
-            setBusy(false);
-        }
+            const r = await gradeOne(cur, answer);
+            setResult(r); setSubmitElapsed(singleElapsed); setSingleRunning(false);
+            if (!r || !r.error) { setEssayErr(''); kgStorage.remove(essayDraftKey(cur)); } else setEssayErr(String(r.error));
+        } catch (e) { setEssayErr(String((e && e.message) || e)); }
+        finally { setBusy(false); }
     };
+
+    React.useEffect(() => {
+        if (mode !== 'paper') return;
+        const qs = pkRegion === '国考' ? 'exam=' + encodeURIComponent('国考') : 'province=' + encodeURIComponent('浙江');
+        api('/papers?subject=' + encodeURIComponent('申论') + '&' + qs).then((d) => {
+            const arr = ((d && d.papers) || []).filter((p) => /申论/.test(p.id || '')).map((p) => ({ ...p, questionCount: Number(p.questionCount || 0) }));
+            setPkPaperList(arr);
+        }).catch(() => setPkPaperList([]));
+    }, [mode, pkRegion, api]);
+
+    const startPaper = React.useCallback(async (reg, pt, wantedId) => {
+        setPkErr(''); setPkSummary(null); setPkDone(false); setPkResults({}); setPkAnswers({}); setPkPos(0); setPkPaper(null);
+        const rules = kgEssayPaperRules(reg, pt);
+        setPkRegion(rules.region); setPkType(rules.paperType);
+        let chosenId = wantedId || '';
+        if (!chosenId) {
+            const qs = rules.region === '国考' ? 'exam=' + encodeURIComponent('国考') : 'province=' + encodeURIComponent('浙江');
+            const d = await api('/papers?subject=' + encodeURIComponent('申论') + '&' + qs).catch(() => ({ papers: [] }));
+            const cands = ((d && d.papers) || [])
+                .filter((p) => /申论-/.test(p.id || '') && p.paperType === rules.paperType)
+                .sort((a, b) => Number(b.year) - Number(a.year) || String(b.id).localeCompare(String(a.id)));
+            const good = cands.find((p) => Number(p.questionCount || 0) >= rules.questionCount) || cands[0];
+            if (good) chosenId = good.id;
+        }
+        if (!chosenId) { setPkErr('未找到该类型的申论试卷'); return; }
+        setPkPaperId(chosenId);
+        const pd = await api('/paper?id=' + encodeURIComponent(chosenId)).catch((e) => ({ error: String((e && e.message) || e) }));
+        if (!pd || pd.error || !(pd.questions || []).length) { setPkErr((pd && pd.error) || '试卷加载失败'); return; }
+        const qs = (pd.questions || []).slice().sort((a, b) => Number(a.no) - Number(b.no));
+        setPkPaper({ ...pd, qs, rules });
+        setPkLeft(rules.minutes * 60); setPkElapsed(0); setPkDone(false); setPkSummary(null); setPkRunning(true);
+        setCollapsedMats({}); setHlNo(0);
+    }, [api]);
+
+    const pkAutoRef = React.useRef(false);
+    React.useEffect(() => {
+        if (mode !== 'paper' || pkAutoRef.current) return;
+        pkAutoRef.current = true;
+        startPaper(pkRegion, pkType, initialPaperId || '');
+    }, [mode, pkRegion, pkType, initialPaperId, startPaper]);
+    React.useEffect(() => {
+        if (mode !== 'paper' || !pkRunning || pkDone || !pkPaper) return;
+        const t = setInterval(() => { setPkLeft((s) => s - 1); setPkElapsed((s) => s + 1); }, 1000);
+        return () => clearInterval(t);
+    }, [mode, pkRunning, pkDone, pkPaper]);
+
+    const pkSubmitItem = async (q) => {
+        if (!q) return;
+        const text = String(pkAnswers[q.no] || '');
+        if (!text.trim()) { setPkErr('第 ' + q.no + ' 题还没作答，写几句后再提交'); return; }
+        setPkBusy(String(q.no)); setPkErr('');
+        try {
+            const r = await gradeOne({ ...q, paperId: pkPaper.id }, text);
+            setPkResults((m) => ({ ...m, [q.no]: r }));
+        } catch (e) { setPkErr(String((e && e.message) || e)); }
+        finally { setPkBusy(''); }
+    };
+    const pkSubmitAll = async () => {
+        if (!pkPaper || pkBusy) return;
+        setPkRunning(false); setPkBusy('all'); setPkErr('');
+        const nextRes = { ...pkResults };
+        try {
+            for (const q of pkPaper.qs) {
+                const text = String(pkAnswers[q.no] || '');
+                if (!text.trim() || (nextRes[q.no] && !nextRes[q.no].error)) continue;
+                try { nextRes[q.no] = await gradeOne({ ...q, paperId: pkPaper.id }, text); } catch (e) { nextRes[q.no] = { error: String((e && e.message) || e) }; }
+            }
+            setPkResults(nextRes);
+            let got = 0, max = 0, answeredN = 0;
+            for (const q of pkPaper.qs) {
+                const sc = kgEssayScoreOf(q);
+                max += sc;
+                if (String(pkAnswers[q.no] || '').trim()) answeredN++;
+                const r = nextRes[q.no];
+                if (r && r.score != null && !isNaN(Number(r.score))) got += Number(r.score);
+            }
+            setPkSummary({ got: Math.round(got * 10) / 10, max, answeredN, totalN: pkPaper.qs.length });
+            setPkDone(true);
+        } finally { setPkBusy(''); }
+    };
+    const switchPaperMode = (reg, pt) => {
+        pkAutoRef.current = true;
+        setMode('paper');
+        startPaper(reg, pt, '');
+    };
+
+    if (mode === 'paper') {
+        const rules = pkPaper && pkPaper.rules ? pkPaper.rules : kgEssayPaperRules(pkRegion, pkType);
+        const qs = (pkPaper && pkPaper.qs) || [];
+        const q = qs[pkPos] || qs[0];
+        const res = q ? pkResults[q.no] : null;
+        const curText = q ? String(pkAnswers[q.no] || '') : '';
+        const yearOpts = pkPaperList.filter((p) => p.paperType === rules.paperType).map((p) => p.year);
+        const distinctYears = Array.from(new Set(yearOpts)).sort((a, b) => b - a);
+        const currentYear = (pkPaper && pkPaper.year) || (distinctYears[0] || '');
+        const typeBtns = rules.region === '国考'
+            ? [['副省级', '副省级'], ['地市级', '地市级'], ['行政执法', '行政执法']]
+            : [['A类', '浙江 A 类'], ['B类', '浙江 B 类'], ['C类', '浙江 C 类']];
+        return React.createElement('div', { 'data-kg-essay-paper': pkPaperId || 'loading', style: { paddingBottom: 12 } },
+            React.createElement('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 } },
+                React.createElement('button', { style: KV_BTN, 'data-kg-essay-back-list': '1', onClick: () => { setPkRunning(false); setMode('list'); } }, '← 单题列表'),
+                React.createElement('button', { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } }, '⏱ 申论限时套题'),
+                React.createElement('div', { style: { display: 'inline-flex', gap: 4, background: 'rgba(148,163,184,.12)', borderRadius: 9, padding: 3 } },
+                    React.createElement('button', { style: { ...KV_BTN, border: 0, fontSize: 12, ...(rules.region === '浙江' ? { background: '#6366f1', color: '#fff' } : { background: 'transparent' }) }, 'data-kg-pk-region': '浙江', onClick: () => switchPaperMode('浙江', 'A类') }, '浙江省考'),
+                    React.createElement('button', { style: { ...KV_BTN, border: 0, fontSize: 12, ...(rules.region === '国考' ? { background: '#6366f1', color: '#fff' } : { background: 'transparent' }) }, 'data-kg-pk-region': '国考', onClick: () => switchPaperMode('国考', '副省级') }, '国考')),
+                React.createElement('div', { style: { display: 'inline-flex', gap: 4 } }, typeBtns.map(([v, label]) => React.createElement('button', { key: v, style: { ...KV_BTN, fontSize: 12, ...(rules.paperType === v ? { borderColor: '#6366f1', color: '#6366f1', fontWeight: 700 } : {}) }, 'data-kg-pk-type': v, onClick: () => switchPaperMode(rules.region, v) }, label))),
+                distinctYears.length ? React.createElement('select', { value: currentYear, 'data-kg-pk-year': '1', onChange: (e) => { const y = Number(e.target.value); const found = pkPaperList.find((p) => p.paperType === rules.paperType && Number(p.year) === y); if (found) startPaper(rules.region, rules.paperType, found.id); }, style: { padding: '5px 8px', borderRadius: 8, border: '1px solid rgba(148,163,184,.4)', fontSize: 12, background: 'var(--surface-card,#fff)', color: 'var(--text-primary,#0f172a)' } }, distinctYears.map((y) => React.createElement('option', { key: y, value: y }, y + ' 年'))) : null),
+            React.createElement('div', { style: { fontSize: 12, color: 'var(--text-muted)', background: 'rgba(99,102,241,.07)', border: '1px solid rgba(99,102,241,.2)', borderRadius: 10, padding: '8px 12px', marginBottom: 12, lineHeight: 1.7 }, 'data-kg-pk-rules': rules.region },
+                React.createElement('div', null, '📏 ' + rules.note),
+                React.createElement('div', null, '当前试卷：' + (pkPaper ? pkPaper.id : (rules.region + ' ' + rules.paperType + ' 加载中…')) + ' · 满分 ' + rules.fullScore + ' 分 · 限时 ' + rules.minutes + ' 分钟')),
+            pkErr ? React.createElement('div', { style: { color: '#dc2626', fontSize: 12.5, marginBottom: 10, fontWeight: 600 } }, '⚠ ' + pkErr) : null,
+            !pkPaper && !pkErr ? React.createElement(KgLoad, { label: '正在加载申论整卷与给定材料…' }) : null,
+            pkSummary ? React.createElement(Card, { title: '📊 本套申论交卷总结' },
+                React.createElement('div', { style: { display: 'flex', gap: 20, alignItems: 'baseline', flexWrap: 'wrap', marginBottom: 10 } },
+                    React.createElement('span', { style: { fontSize: 32, fontWeight: 800, color: '#4f46e5' } }, pkSummary.got + ' / ' + pkSummary.max + ' 分'),
+                    React.createElement('span', { style: { fontSize: 13, color: 'var(--text-muted)' } }, '作答 ' + pkSummary.answeredN + '/' + pkSummary.totalN + ' 题 · 总用时 ' + kgEssayFmtTime(pkElapsed))),
+                React.createElement('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, qs.map((it, idx) => {
+                    const r = pkResults[it.no];
+                    return React.createElement('button', { key: it.no, style: { ...KV_BTN, borderColor: r && !r.error ? '#10b981' : '#f59e0b' }, onClick: () => setPkPos(idx) }, '第 ' + it.no + ' 题：' + (r && r.score != null && !r.error ? r.score + ' 分' : String(pkAnswers[it.no] || '').trim() ? '未评分' : '未作答'));
+                }))) : null,
+            pkPaper && q ? React.createElement(React.Fragment, null,
+                React.createElement('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 } },
+                    React.createElement('span', { style: { fontSize: 12, color: 'var(--text-muted)' } }, '答题卡：'),
+                    qs.map((it, idx) => {
+                        const st = pkResults[it.no] && !pkResults[it.no].error ? 'done' : String(pkAnswers[it.no] || '').trim() ? 'draft' : 'todo';
+                        const bg = idx === pkPos ? '#6366f1' : st === 'done' ? '#10b981' : st === 'draft' ? '#f59e0b' : 'rgba(148,163,184,.18)';
+                        return React.createElement('button', { key: it.no, 'data-kg-pk-tab': String(it.no), onClick: () => setPkPos(idx), style: { minWidth: 36, padding: '6px 10px', borderRadius: 8, border: idx === pkPos ? '2px solid #4338ca' : '1px solid rgba(148,163,184,.35)', background: bg, color: (st === 'done' || st === 'draft' || idx === pkPos) ? '#fff' : 'var(--text-primary,#0f172a)', fontWeight: 700, cursor: 'pointer', fontSize: 12 } }, it.no + '（' + kgEssayScoreOf(it) + '分）');
+                    }),
+                    React.createElement('span', { style: { marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-muted)' } }, '建议本题用时 ' + kgEssaySuggestMin(q) + ' 分钟')),
+                React.createElement('div', { style: { display: 'grid', gridTemplateColumns: typeof window !== 'undefined' && window.innerWidth >= 960 ? 'minmax(0,5fr) minmax(0,6fr)' : 'minmax(0,1fr)', gap: 12, alignItems: 'start' } },
+                    React.createElement(Card, { title: '📄 给定材料（' + ((pkPaper.materials || []).length) + ' 段）' },
+                        React.createElement('div', { style: { marginBottom: 8 } }, React.createElement('button', { style: KV_BTN, onClick: () => setPkShowMats((v) => !v) }, pkShowMats ? '▲ 收起全部材料' : '▼ 展开全部材料')),
+                        pkShowMats ? React.createElement('div', { style: { maxHeight: '68vh', overflowY: 'auto', paddingRight: 6 } },
+                            (pkPaper.materials || []).map((mm) => {
+                                const isC = !!collapsedMats[mm.no];
+                                const hl = hlNo === mm.no;
+                                return React.createElement('div', { key: mm.no, ref: (el) => { matRefs.current[mm.no] = el; }, style: { marginBottom: 10, borderLeft: hl ? '3px solid #6366f1' : '3px solid transparent', paddingLeft: hl ? 8 : 0 } },
+                                    React.createElement('div', { style: { fontWeight: 700, fontSize: 11.5, color: '#6366f1', cursor: 'pointer', marginBottom: 4, userSelect: 'none' }, onClick: () => toggleMat(mm.no) }, (isC ? '▸' : '▾') + ' 材料 ' + mm.no + (isC ? '（点击展开）' : '')),
+                                    !isC ? React.createElement(RichText, { text: mm.text, fontSize: 12.5 }) : null);
+                            })) : React.createElement('div', { style: { fontSize: 12, color: 'var(--text-muted)' } }, '材料已收起，点上方按钮展开')),
+                    React.createElement('div', null,
+                        React.createElement(Card, { title: '第 ' + q.no + ' 题（' + kgEssayScoreOf(q) + ' 分）' },
+                            React.createElement(RichText, { text: q.stem || '', fontSize: 13.5 }),
+                            q.requirement ? React.createElement('div', { style: { marginTop: 6, fontSize: 12.5, color: 'var(--text-muted)' } }, '要求：' + q.requirement) : null,
+                            q.relatedMaterials ? React.createElement('div', { style: { marginTop: 6, display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center', fontSize: 11, color: 'var(--text-muted)' } }, '关联材料：', parseMatNos(q.relatedMaterials).map((n) => React.createElement('button', { key: n, style: { ...KV_BTN, padding: '1px 8px', fontSize: 11, borderColor: '#6366f1', color: '#6366f1' }, onClick: () => jumpToMaterial(n) }, '材料 ' + n))) : null),
+                        React.createElement(Card, { title: '✍️ 本题作答' },
+                            React.createElement('textarea', { value: curText, 'data-kg-pk-textarea': String(q.no), onChange: (e) => setPkAnswers((m) => ({ ...m, [q.no]: e.target.value })), placeholder: '限时作答中…建议先列提纲再动笔（草稿自动保留在本页）', style: { width: '100%', minHeight: q && kgEssayScoreOf(q) >= 35 ? 300 : 200, padding: 12, borderRadius: 10, border: '1.5px solid rgba(148,163,184,.35)', fontSize: 13, lineHeight: 1.75, fontFamily: 'inherit', resize: 'vertical', boxSizing: 'border-box', background: 'var(--surface-card,#fff)', color: 'var(--text-primary,#0f172a)' } }),
+                            React.createElement('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 10 } },
+                                React.createElement('button', { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '7px 16px', fontWeight: 700 }, disabled: pkBusy === String(q.no) || pkBusy === 'all' || !curText.trim(), onClick: () => pkSubmitItem(q) }, pkBusy === String(q.no) ? '评分中…' : '提交本题评分'),
+                                pkPos < qs.length - 1 ? React.createElement('button', { style: KV_BTN, 'data-kg-pk-next': '1', onClick: () => setPkPos(pkPos + 1) }, '下一题 →') : null,
+                                pkPos > 0 ? React.createElement('button', { style: KV_BTN, onClick: () => setPkPos(pkPos - 1) }, '← 上一题') : null,
+                                React.createElement('span', { style: { fontSize: 11.5, color: 'var(--text-muted)' } }, curText.replace(/\s/g, '').length + ' 字'))),
+                        res && !res.error ? React.createElement(Card, { title: '✅ 第 ' + q.no + ' 题评分结果：' + res.score + ' / ' + (res.max || kgEssayScoreOf(q)) + ' 分' },
+                            React.createElement('div', { style: { fontSize: 12.5, lineHeight: 1.8 } }, (res.feedback || []).map((f, i) => React.createElement('div', { key: i }, '• ' + f))),
+                            (res.hitTerms || []).length ? React.createElement('div', { style: { marginTop: 8, fontSize: 12, color: '#10b981' } }, '命中要点：' + res.hitTerms.join('、')) : null,
+                            (res.missingTerms || []).length ? React.createElement('div', { style: { marginTop: 4, fontSize: 12, color: '#d97706' } }, '遗漏要点：' + res.missingTerms.join('、')) : null,
+                            q.reference ? React.createElement('details', { style: { marginTop: 8 } }, React.createElement('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 700 } }, '查看参考答案'), React.createElement(RichText, { text: q.reference, fontSize: 12.5 })) : null) : (res && res.error ? React.createElement('div', { style: { color: '#dc2626', fontSize: 12 } }, '评分失败：' + res.error) : null))),
+                React.createElement(KgEssayTimerBar, { title: 'paper', remaining: pkLeft < 0 ? 0 : pkLeft, elapsed: pkElapsed, running: pkRunning, timeUp: pkLeft < 0,
+                    extra: pkLeft < 0 ? '（超时 ' + kgEssayFmtTime(-pkLeft) + '，可继续作答）' : '',
+                    onToggle: () => setPkRunning((r) => !r),
+                    presets: [{ label: '重置 ' + rules.minutes + ' 分钟', min: rules.minutes }],
+                    onPreset: (m) => { setPkLeft(m * 60); setPkElapsed(0); setPkDone(false); setPkSummary(null); setPkRunning(true); },
+                    right: React.createElement(React.Fragment, null,
+                        React.createElement('span', { style: { fontSize: 12, color: 'var(--text-muted)' } }, '已答 ' + qs.filter((it) => String(pkAnswers[it.no] || '').trim()).length + '/' + qs.length + ' 题'),
+                        React.createElement('button', { 'data-kg-pk-submit-all': '1', style: { ...KV_BTN, background: 'linear-gradient(135deg,#10b981,#059669)', color: '#fff', border: 0, fontWeight: 700, padding: '6px 16px' }, disabled: pkBusy === 'all', onClick: pkSubmitAll }, pkBusy === 'all' ? '批改中…' : '交卷并批改全部')) })) : null);
+    }
+
     if (result && !result.error) {
         const pct = result.max ? Math.round(result.score / result.max * 100) : 0;
         const color = pct >= 75 ? '#10b981' : pct >= 50 ? '#6366f1' : '#f59e0b';
-        return (React.createElement("div", null,
-            React.createElement("div", { style: { display: 'flex', gap: 8, marginBottom: 12 } },
-                React.createElement("button", { style: KV_BTN, onClick: () => { setResult(null); setAnswer(''); if (cur)
-                        writeDraft(cur, ''); } }, '← 重新作答'),
-                React.createElement("button", { style: KV_BTN, onClick: () => { if (cur)
-                        writeDraft(cur, ''); setCur(null); setResult(null); setAnswer(''); } }, '换一题')),
-            React.createElement(Card, { title: "\uD83D\uDCCA \u8BC4\u5206\u7ED3\u679C" },
-                React.createElement("div", { style: { display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 14 } },
-                    React.createElement("span", { style: { fontSize: 40, fontWeight: 800, color } }, result.score),
-                    React.createElement("span", { style: { fontSize: 16, color: 'var(--text-muted)' } }, '/ ' + result.max),
-                    React.createElement("span", { style: { fontSize: 13, color: 'var(--text-muted)' } }, '(' + pct + '% · ' + result.chars + ' 字' + (result.limit ? ' / 限 ' + result.limit : '') + ')')),
-                React.createElement("div", { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(110px,1fr))', gap: 8, marginBottom: 14 } }, [['要点覆盖', result.dims.coverage, '权重50%'], ['结构条理', result.dims.structure, '权重20%'], ['字数合规', result.dims.length, '权重15%'], ['语言规范', result.dims.language, '权重15%']].map(([k, v, w]) => React.createElement("div", { key: k, style: { background: 'rgba(148,163,184,.08)', borderRadius: 10, padding: 10 } },
-                    React.createElement("div", { style: { fontSize: 11, color: 'var(--text-muted)' } }, k + ' ' + w),
-                    React.createElement("div", { style: { fontSize: 18, fontWeight: 800, marginBottom: 4 } }, v),
+        const qsNow = (list && list.questions) || [];
+        const curIdx = cur ? qsNow.findIndex((x) => x.paperId === cur.paperId && x.no === cur.no) : -1;
+        const nextQ = curIdx >= 0 && curIdx + 1 < qsNow.length ? qsNow[curIdx + 1] : null;
+        return (React.createElement('div', null,
+            React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' } },
+                React.createElement('button', { style: KV_BTN, onClick: () => { setResult(null); setAnswer(''); if (cur) writeDraft(cur, ''); setSingleLeft(kgEssaySuggestMin(cur) * 60); setSingleElapsed(0); setSingleRunning(true); } }, '← 重新作答'),
+                nextQ ? React.createElement('button', { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, 'data-kg-essay-next': '1', onClick: () => openEssay(nextQ) }, '下一题 →') : null,
+                React.createElement('button', { style: KV_BTN, onClick: () => { if (cur) writeDraft(cur, ''); setCur(null); setResult(null); setAnswer(''); } }, '返回题目列表')),
+            React.createElement(Card, { title: '📊 评分结果（本题用时 ' + kgEssayFmtTime(submitElapsed) + '）' },
+                React.createElement('div', { style: { display: 'flex', alignItems: 'baseline', gap: 10, marginBottom: 14 } },
+                    React.createElement('span', { style: { fontSize: 40, fontWeight: 800, color } }, result.score),
+                    React.createElement('span', { style: { fontSize: 16, color: 'var(--text-muted)' } }, '/ ' + result.max),
+                    React.createElement('span', { style: { fontSize: 13, color: 'var(--text-muted)' } }, '(' + pct + '% · ' + result.chars + ' 字' + (result.limit ? ' / 限 ' + result.limit : '') + ')')),
+                React.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(110px,1fr))', gap: 8, marginBottom: 14 } }, [['要点覆盖', result.dims.coverage, '权重50%'], ['结构条理', result.dims.structure, '权重20%'], ['字数合规', result.dims.length, '权重15%'], ['语言规范', result.dims.language, '权重15%']].map(([k, v, w]) => React.createElement('div', { key: k, style: { background: 'rgba(148,163,184,.08)', borderRadius: 10, padding: 10 } },
+                    React.createElement('div', { style: { fontSize: 11, color: 'var(--text-muted)' } }, k + ' ' + w),
+                    React.createElement('div', { style: { fontSize: 18, fontWeight: 800, marginBottom: 4 } }, v),
                     React.createElement(Bar, { pct: v, color: v >= 70 ? 'linear-gradient(135deg,#10b981,#34d399)' : v >= 40 ? undefined : 'linear-gradient(135deg,#f59e0b,#fbbf24)' })))),
-                React.createElement("div", { style: { marginBottom: 12 } },
-                    React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 6 } }, '💬 批改建议'),
-                    (result.feedback || []).map((f, i) => React.createElement("div", { key: i, style: { fontSize: 12.5, lineHeight: 1.7 } }, '• ' + f))),
-                (result.hitTerms || []).length > 0 ? React.createElement("div", { style: { marginBottom: 10 } },
-                    React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5 } }, '✅ 已覆盖采分点'),
-                    React.createElement("div", { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } }, result.hitTerms.map((t, i) => React.createElement("span", { key: i, style: { ...KV_TAG, background: 'rgba(16,185,129,.12)', color: '#10b981' } }, t)))) : null,
-                (result.missingTerms || []).length > 0 ? React.createElement("div", null,
-                    React.createElement("div", { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5 } }, '⚠️ 可能遗漏的要点'),
-                    React.createElement("div", { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } }, result.missingTerms.map((t, i) => React.createElement("span", { key: i, style: { ...KV_TAG, background: 'rgba(245,158,11,.12)', color: '#f59e0b' } }, t)))) : null)));
+                React.createElement('div', { style: { marginBottom: 12 } },
+                    React.createElement('div', { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 6 } }, '💬 批改建议'),
+                    (result.feedback || []).map((f, i) => React.createElement('div', { key: i, style: { fontSize: 12.5, lineHeight: 1.7 } }, '• ' + f))),
+                (result.hitTerms || []).length > 0 ? React.createElement('div', { style: { marginBottom: 10 } },
+                    React.createElement('div', { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5 } }, '✅ 已覆盖采分点'),
+                    React.createElement('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } }, result.hitTerms.map((t, i) => React.createElement('span', { key: i, style: { ...KV_TAG, background: 'rgba(16,185,129,.12)', color: '#10b981' } }, t)))) : null,
+                (result.missingTerms || []).length > 0 ? React.createElement('div', null,
+                    React.createElement('div', { style: { fontWeight: 700, fontSize: 12.5, marginBottom: 5 } }, '⚠️ 可能遗漏的要点'),
+                    React.createElement('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap' } }, result.missingTerms.map((t, i) => React.createElement('span', { key: i, style: { ...KV_TAG, background: 'rgba(245,158,11,.12)', color: '#f59e0b' } }, t)))) : null,
+                cur && cur.reference ? React.createElement('details', { style: { marginTop: 12 } }, React.createElement('summary', { style: { cursor: 'pointer', fontSize: 12.5, fontWeight: 700 } }, '查看参考答案'), React.createElement(RichText, { text: cur.reference, fontSize: 12.5 })) : null)));
     }
     if (cur) {
-        return (React.createElement("div", null,
-            React.createElement("div", { style: { display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap' } },
-                React.createElement("button", { style: KV_BTN, onClick: () => { setCur(null); setAnswer(''); } }, '← 返回题目列表'),
-                React.createElement("span", { style: KV_TAG }, cur.year + ' ' + cur.exam + ' ' + cur.paperType),
-                cur.score ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.12)', color: '#10b981' } }, cur.score + ' 分') : null),
-            React.createElement(Card, { title: '第 ' + cur.no + ' 题' },
-                React.createElement(QwQuestionCard, { mode: "browse", q: {
-                        no: cur.no, score: cur.score,
-                        // 1 来源 / 2 题型（本卷上下文已知，题目对象可能缺）
-                        source: cur.source, exam: cur.exam, year: cur.year, region: cur.region,
+        return (React.createElement('div', { style: { paddingBottom: 12 } },
+            React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' } },
+                React.createElement('button', { style: KV_BTN, onClick: () => { setCur(null); setAnswer(''); } }, '← 返回题目列表'),
+                React.createElement('button', { style: KV_BTN, onClick: () => switchPaperMode(String(cur.paperId || '').startsWith('国考') || cur.exam === '国考' ? '国考' : '浙江', cur.paperType || (cur.exam === '国考' ? '副省级' : 'A类')) }, '⏱ 进入本卷整卷限时模式'),
+                React.createElement('span', { style: KV_TAG }, cur.year + ' ' + cur.exam + ' ' + cur.paperType),
+                cur.score ? React.createElement('span', { style: { ...KV_TAG, background: 'rgba(16,185,129,.12)', color: '#10b981' } }, cur.score + ' 分') : null),
+            React.createElement(Card, { title: '第 ' + cur.no + ' 题（建议用时 ' + kgEssaySuggestMin(cur) + ' 分钟）' },
+                React.createElement(QwQuestionCard, { mode: 'browse', q: {
+                        no: cur.no, score: cur.score, source: cur.source, exam: cur.exam, year: cur.year, region: cur.region,
                         paperFile: cur.paperFile, type: cur.type, module: cur.module,
-                        // 3 材料：本题若绑定材料号，用材料正文补齐（无则整段隐藏）
-                        groupMaterial: cur.groupMaterial || cur.material,
-                        groupMaterialNo: cur.groupMaterialNo, materialRef: cur.materialRef,
-                        // 4 题干 / 5 选项
+                        groupMaterial: cur.groupMaterial || cur.material, groupMaterialNo: cur.groupMaterialNo, materialRef: cur.materialRef,
                         stem: cur.stem, requirement: cur.requirement, options: cur.options,
-                        // 6 答案 / 7 解析（双写法兼容：correctAnswer 与 answer 都透传）
-                        correctAnswer: cur.correctAnswer, answer: cur.answer,
-                        analysis: cur.analysis, dims: cur.dims, reference: cur.reference,
+                        correctAnswer: cur.correctAnswer, answer: cur.answer, analysis: cur.analysis, dims: cur.dims, reference: cur.reference,
                     } }),
-                cur.relatedMaterials ? React.createElement("div", { style: { display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap', fontSize: 11, color: 'var(--text-muted)', marginTop: 4 } },
-                    React.createElement("span", null, '关联材料：'),
-                    parseMatNos(cur.relatedMaterials).length
-                        ? parseMatNos(cur.relatedMaterials).map(n => React.createElement("button", { key: n, style: { ...KV_BTN, padding: '1px 8px', fontSize: 11, borderColor: '#6366f1', color: '#6366f1' }, onClick: () => jumpToMaterial(n) }, '材料 ' + n))
-                        : React.createElement("span", null, cur.relatedMaterials)) : null),
+                cur.relatedMaterials ? React.createElement('div', { style: { display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap', fontSize: 11, color: 'var(--text-muted)', marginTop: 4 } },
+                    React.createElement('span', null, '关联材料：'),
+                    parseMatNos(cur.relatedMaterials).length ? parseMatNos(cur.relatedMaterials).map(n => React.createElement('button', { key: n, style: { ...KV_BTN, padding: '1px 8px', fontSize: 11, borderColor: '#6366f1', color: '#6366f1' }, onClick: () => jumpToMaterial(n) }, '材料 ' + n)) : React.createElement('span', null, cur.relatedMaterials)) : null),
             React.createElement(Card, { title: '📄 给定材料' + (paperDetail && paperDetail.materials ? '（' + paperDetail.materials.length + ' 段）' : '') },
-                React.createElement("div", { style: { display: 'flex', gap: 8, marginBottom: 10, alignItems: 'center', flexWrap: 'wrap' } },
-                    React.createElement("button", { style: KV_BTN, onClick: () => setShowMaterials((v) => !v) }, showMaterials ? '▲ 收起材料' : '▼ 展开材料（' + ((paperDetail && paperDetail.materials) || []).length + ' 段）'),
+                React.createElement('div', { style: { display: 'flex', gap: 8, marginBottom: 10, alignItems: 'center', flexWrap: 'wrap' } },
+                    React.createElement('button', { style: KV_BTN, onClick: () => setShowMaterials((v) => !v) }, showMaterials ? '▲ 收起材料' : '▼ 展开材料（' + ((paperDetail && paperDetail.materials) || []).length + ' 段）'),
                     showMaterials && paperDetail && paperDetail.materials && paperDetail.materials.length > 0 ? (() => {
                         const mats = paperDetail.materials;
                         const allCollapsed = mats.every((mm) => collapsedMats[mm.no]);
-                        return React.createElement("button", { style: KV_BTN, onClick: () => setCollapsedMats(() => {
-                                const next = {};
-                                for (const mm of mats)
-                                    next[mm.no] = !allCollapsed;
-                                return next;
-                            }) }, allCollapsed ? '▼ 全部展开' : '▲ 全部收起');
+                        return React.createElement('button', { style: KV_BTN, onClick: () => setCollapsedMats(() => { const next = {}; for (const mm of mats) next[mm.no] = !allCollapsed; return next; }) }, allCollapsed ? '▼ 全部展开' : '▲ 全部收起');
                     })() : null,
-                    paperDetail && paperDetail.materials && paperDetail.materials.length > 0 ? React.createElement("span", { style: { fontSize: 11, color: 'var(--text-faint)' } }, '点击「材料 N」标题可单独折叠 · 阅读材料后在下方作答区作答') : null),
-                !paperDetail ? React.createElement(KgLoad, { label: "\u52A0\u8F7D\u6750\u6599\u2026" }) : null,
-                paperDetail && (!paperDetail.materials || paperDetail.materials.length === 0) ? React.createElement("div", { style: { fontSize: 12, color: '#f59e0b' } }, '该卷未附带材料（部分年份采集稿缺材料）') : null,
+                    paperDetail && paperDetail.materials && paperDetail.materials.length > 0 ? React.createElement('span', { style: { fontSize: 11, color: 'var(--text-faint)' } }, '点击「材料 N」标题可单独折叠') : null),
+                !paperDetail ? React.createElement(KgLoad, { label: '加载材料…' }) : null,
+                paperDetail && (!paperDetail.materials || paperDetail.materials.length === 0) ? React.createElement('div', { style: { fontSize: 12, color: '#f59e0b' } }, '该卷未附带材料') : null,
                 showMaterials && paperDetail && (paperDetail.materials || []).map((mm) => {
                     const isCollapsed = !!collapsedMats[mm.no];
                     const wordCount = String(mm.text || '').replace(/\s/g, '').length;
-                    return (React.createElement("div", { key: mm.no, ref: (el) => { matRefs.current[mm.no] = el; }, style: {
-                            marginBottom: 14, paddingBottom: isCollapsed ? 6 : 12, paddingTop: hlNo === mm.no ? 8 : 0,
-                            paddingLeft: hlNo === mm.no ? 10 : 0,
-                            borderBottom: '1px dashed rgba(148,163,184,.2)',
-                            borderLeft: hlNo === mm.no ? '3px solid #6366f1' : '3px solid transparent',
-                            background: hlNo === mm.no ? 'rgba(99,102,241,.06)' : 'transparent',
-                            borderRadius: hlNo === mm.no ? 8 : 0,
-                            transition: 'all .25s',
-                        } },
-                        React.createElement("div", { style: { fontWeight: 700, fontSize: 11.5, color: '#6366f1', marginBottom: 5, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6, userSelect: 'none' }, onClick: () => toggleMat(mm.no), title: isCollapsed ? '展开材料 ' + mm.no : '折叠材料 ' + mm.no },
-                            React.createElement("span", { style: { display: 'inline-block', transition: 'transform .2s', transform: isCollapsed ? 'rotate(0deg)' : 'rotate(90deg)' } }, '▸'),
-                            React.createElement("span", null, '材料 ' + mm.no),
-                            React.createElement("span", { style: { fontWeight: 400, fontSize: 10.5, color: 'var(--text-faint)' } }, '约 ' + wordCount + ' 字' + (isCollapsed ? ' · 已折叠' : ''))),
+                    return (React.createElement('div', { key: mm.no, ref: (el) => { matRefs.current[mm.no] = el; }, style: { marginBottom: 14, paddingBottom: isCollapsed ? 6 : 12, borderBottom: '1px dashed rgba(148,163,184,.2)', borderLeft: hlNo === mm.no ? '3px solid #6366f1' : '3px solid transparent', background: hlNo === mm.no ? 'rgba(99,102,241,.06)' : 'transparent' } },
+                        React.createElement('div', { style: { fontWeight: 700, fontSize: 11.5, color: '#6366f1', marginBottom: 5, cursor: 'pointer' }, onClick: () => toggleMat(mm.no) }, (isCollapsed ? '▸' : '▾') + ' 材料 ' + mm.no + '（约 ' + wordCount + ' 字' + (isCollapsed ? ' · 已折叠' : '') + '）'),
                         !isCollapsed ? React.createElement(RichText, { text: mm.text, maxHeight: 300, fontSize: 12.5 }) : null));
                 })),
-            (hasEssayForm(cur)) ? React.createElement(Card, { title: "\u270D\uFE0F \u4F60\u7684\u4F5C\u7B54\uFF08\u79BB\u7EBF\u8BC4\u5206\uFF0C\u65E0\u9700\u6A21\u578B\uFF09" },
-                React.createElement("textarea", { value: answer, onChange: e => { setAnswer(e.target.value); writeDraft(cur, e.target.value); }, placeholder: "\u5728\u6B64\u4F5C\u7B54\u2026\u5EFA\u8BAE\u5206\u6761\uFF08\u4E00\u3001\u4E8C\u3001\u4E09 \u6216 1. 2. 3.\uFF09\uFF0C\u8981\u70B9\u8986\u76D6\u6743\u91CD\u6700\u9AD8\uFF0850%\uFF09", style: { width: '100%', minHeight: 200, padding: 12, borderRadius: 10, border: '1.5px solid rgba(148,163,184,.35)', fontSize: 13, lineHeight: 1.75, fontFamily: 'inherit', resize: 'vertical', background: 'var(--surface-card,#fff)', color: 'var(--text-primary,#0f172a)', boxSizing: 'border-box' } }),
-                React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 10, flexWrap: 'wrap' } },
-                    React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 20px', fontSize: 13, fontWeight: 700 }, disabled: busy || !answer.trim(), onClick: submit }, busy ? '评分中…' : '提交评分'),
-                    React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-muted)' } }, answer.replace(/\s/g, '').length + ' 字'),
-                    essayErr ? React.createElement("span", { style: { fontSize: 12, color: '#dc2626', fontWeight: 600 } }, '⚠ ' + essayErr) : null,
-                    React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-faint)' }, title: "\u4F5C\u7B54\u5185\u5BB9\u5DF2\u81EA\u52A8\u6682\u5B58\u5728\u672C\u673A\u6D4F\u89C8\u5668\uFF0C\u8BEF\u5173\u9875\u9762\u6216\u5207\u6362\u9898\u76EE\u4E0D\u4F1A\u4E22\u5931" }, '💾 草稿已本地暂存，误关不丢'))) : null));
+            (hasEssayForm(cur)) ? React.createElement(Card, { title: '✍️ 你的作答（限时写作，离线评分）' },
+                React.createElement('textarea', { value: answer, onChange: e => { setAnswer(e.target.value); writeDraft(cur, e.target.value); }, placeholder: '在此作答…建议分条（一、二、三 或 1. 2. 3.），要点覆盖权重最高（50%）', style: { width: '100%', minHeight: 220, padding: 12, borderRadius: 10, border: '1.5px solid rgba(148,163,184,.35)', fontSize: 13, lineHeight: 1.75, fontFamily: 'inherit', resize: 'vertical', background: 'var(--surface-card,#fff)', color: 'var(--text-primary,#0f172a)', boxSizing: 'border-box' } }),
+                React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 10, flexWrap: 'wrap' } },
+                    React.createElement('button', { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 20px', fontSize: 13, fontWeight: 700 }, disabled: busy || !answer.trim(), onClick: submit }, busy ? '评分中…' : '提交评分'),
+                    React.createElement('span', { style: { fontSize: 11.5, color: 'var(--text-muted)' } }, answer.replace(/\s/g, '').length + ' 字'),
+                    essayErr ? React.createElement('span', { style: { fontSize: 12, color: '#dc2626', fontWeight: 600 } }, '⚠ ' + essayErr) : null),
+                React.createElement(KgEssayTimerBar, { title: 'single', remaining: singleLeft < 0 ? 0 : singleLeft, elapsed: singleElapsed, running: singleRunning, timeUp: singleLeft < 0,
+                    extra: singleLeft < 0 ? '（超时 ' + kgEssayFmtTime(-singleLeft) + '）' : '',
+                    onToggle: () => setSingleRunning((r) => !r),
+                    presets: [{ label: '15分题 15分', min: 15 }, { label: '20分题 22分', min: 22 }, { label: '大作文 60分', min: 60 }],
+                    onPreset: (m) => { setSingleLeft(m * 60); setSingleElapsed(0); setSingleRunning(true); } })) : null));
     }
-    return (React.createElement("div", null,
-        React.createElement(Card, { title: '✍️ 申论练习' + (list ? '（已加载 ' + (list.questions || []).length + (list.total != null ? ' / 未写约 ' + list.total : '') + ' 题）' : '') },
-            essayErr ? React.createElement("div", { style: { fontSize: 12, color: '#dc2626', marginBottom: 8 } }, '⚠ ' + essayErr) : null,
-            list && !(list.questions || []).length && !essayErr ? React.createElement(KgEmpty, { text: '该题型暂无更多未写题目（可切换题型或到真题卷练习）', pad: 24 }) : null,
-            React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' } }, ['', '概括', '分析', '对策', '应用文', '大作文'].map(t => React.createElement("button", { key: t || 'all', style: { ...KV_BTN, ...(type === t ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => load(t) }, t || '全部'))),
-            !list ? React.createElement(KgLoad, { label: "\u52A0\u8F7D\u4E2D\u2026" }) : null,
-            list ? (list.questions || []).map((q, i) => React.createElement("div", { key: i, style: { padding: '9px 11px', borderRadius: 9, marginBottom: 5, background: 'rgba(148,163,184,.06)', cursor: 'pointer', fontSize: 12.5, lineHeight: 1.65 }, onClick: () => openEssay(q) },
-                React.createElement("div", { style: { display: 'flex', gap: 6, marginBottom: 3, flexWrap: 'wrap' } },
-                    React.createElement("span", { style: KV_TAG }, String(q.year)),
-                    React.createElement("span", { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, q.paperType),
-                    q.score ? React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-muted)' } }, q.score + '分') : null),
-                React.createElement("div", null, (q.stem || '').slice(0, 110) + ((q.stem || '').length > 110 ? '…' : '')))) : null,
-            list && (list.questions || []).length >= ESSAY_PAGE ? React.createElement("div", { style: { textAlign: 'center', marginTop: 12 } },
-                React.createElement("button", { style: KV_BTN, disabled: loadingMore, onClick: loadMoreEssay }, loadingMore ? '加载中…' : '加载更多题目 ↓')) : null)));
+    return (React.createElement('div', null,
+        React.createElement(Card, { title: '⏱ 申论限时套题（按省份/国考区分卷型与时长）' },
+            React.createElement('div', { style: { fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 10, lineHeight: 1.7 } },
+                '浙江 A/B/C 类：3 题 · 150 分钟 · 大作文 50 分；国考副省/地市/行政执法：5 题 · 180 分钟 · 大作文 35 分。你的主考目标「浙江 A 类」已放在默认位。'),
+            React.createElement('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                React.createElement('button', { 'data-kg-pk-entry': '浙江', style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, fontWeight: 700, padding: '8px 16px' }, onClick: () => switchPaperMode('浙江', 'A类') }, '浙江 A 类套题（150分钟）'),
+                React.createElement('button', { style: { ...KV_BTN, padding: '8px 14px' }, onClick: () => switchPaperMode('浙江', 'B类') }, '浙江 B 类'),
+                React.createElement('button', { style: { ...KV_BTN, padding: '8px 14px' }, onClick: () => switchPaperMode('浙江', 'C类') }, '浙江 C 类'),
+                React.createElement('button', { 'data-kg-pk-entry': '国考', style: { ...KV_BTN, padding: '8px 16px', fontWeight: 700 }, onClick: () => switchPaperMode('国考', '副省级') }, '国考副省级（180分钟）'),
+                React.createElement('button', { style: { ...KV_BTN, padding: '8px 14px' }, onClick: () => switchPaperMode('国考', '地市级') }, '国考地市级'),
+                React.createElement('button', { style: { ...KV_BTN, padding: '8px 14px' }, onClick: () => switchPaperMode('国考', '行政执法') }, '国考行政执法'))),
+        React.createElement(Card, { title: '✍️ 单题专项练习' + (list ? '（已加载 ' + (list.questions || []).length + ' 题）' : '') },
+            React.createElement('div', { style: { display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap', alignItems: 'center' } },
+                React.createElement('span', { style: { fontSize: 12, color: 'var(--text-muted)' } }, '地区：'),
+                [['', '全部'], ['浙江', '浙江申论'], ['国考', '国考申论']].map(([k, label]) => React.createElement('button', { key: k || 'all', style: { ...KV_BTN, ...(regionFilter === k ? { background: '#6366f1', color: '#fff', border: 0 } : {}) }, 'data-kg-essay-region-filter': k || 'all', onClick: () => load(type, k) }, label))),
+            essayErr ? React.createElement('div', { style: { fontSize: 12, color: '#dc2626', marginBottom: 8 } }, '⚠ ' + essayErr) : null,
+            list && !(list.questions || []).length && !essayErr ? React.createElement(KgEmpty, { text: '该筛选条件下暂无更多未写题目', pad: 24 }) : null,
+            React.createElement('div', { style: { display: 'flex', gap: 6, marginBottom: 10, flexWrap: 'wrap' } }, ['', '概括', '分析', '对策', '应用文', '大作文'].map(t => React.createElement('button', { key: t || 'all', style: { ...KV_BTN, ...(type === t ? { background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 } : {}) }, onClick: () => load(t) }, t || '全部'))),
+            !list ? React.createElement(KgLoad, { label: '加载中…' }) : null,
+            list ? (list.questions || []).map((q, i) => React.createElement('div', { key: i, style: { padding: '9px 11px', borderRadius: 9, marginBottom: 5, background: 'rgba(148,163,184,.06)', cursor: 'pointer', fontSize: 12.5, lineHeight: 1.65 }, onClick: () => openEssay(q) },
+                React.createElement('div', { style: { display: 'flex', gap: 6, marginBottom: 3, flexWrap: 'wrap', alignItems: 'center' } },
+                    React.createElement('span', { style: KV_TAG }, String(q.year)),
+                    React.createElement('span', { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, q.paperType),
+                    React.createElement('span', { style: { ...KV_TAG, fontSize: 10.5 } }, String(q.paperId || '').startsWith('国考') ? '国考' : String(q.paperId || '').includes('/浙江/') ? '浙江' : (q.exam || '')),
+                    q.score ? React.createElement('span', { style: { fontSize: 10.5, color: 'var(--text-muted)' } }, q.score + '分') : null,
+                    React.createElement('span', { style: { fontSize: 10.5, color: '#6366f1' } }, '⏱ 建议 ' + kgEssaySuggestMin(q) + ' 分钟')),
+                React.createElement('div', null, (q.stem || '').slice(0, 110) + ((q.stem || '').length > 110 ? '…' : '')))) : null,
+            list && (list.questions || []).length >= ESSAY_PAGE ? React.createElement('div', { style: { textAlign: 'center', marginTop: 12 } },
+                React.createElement('button', { style: KV_BTN, disabled: loadingMore, onClick: loadMoreEssay }, loadingMore ? '加载中…' : '加载更多题目 ↓')) : null)));
 }

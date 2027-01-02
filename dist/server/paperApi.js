@@ -238,7 +238,9 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
         // 申论题目聚合列表（按题型筛选，供专题练习）
         if (path === '/api/essay/list' && method === 'GET') {
             const wantType = params.get('type') || '';
-            const limit = Math.min(60, parseInt(params.get('limit') || '20'));
+            const region = params.get('region') || '';
+            const paperType = params.get('paperType') || '';
+            const limit = Math.min(200, parseInt(params.get('limit') || '20'));
             const offset = Math.max(0, parseInt(params.get('offset') || '0') || 0);
             // v1.0.6 申论去重：写过的不再推（申论无对错，故 onlyCorrect=false）
             let doneEssay = new Set();
@@ -246,10 +248,10 @@ export function makePaperApi({ repoRoot, store, mountPath = '/dsh-kg', dataCtx }
                 doneEssay = recentDoneIds(poolDb(), wsOf(wsRaw), 90, false);
             }
             catch { /* 去重不可用 → 不退重（旧行为），不阻断列表 */ }
-            let out = poolEssayList(wantType, limit, doneEssay, offset);
+            let out = poolEssayList(wantType, limit, doneEssay, offset, { region, paperType });
             if (!out.total) {
                 const g = await ensurePaper();
-                out = poolEssayList(wantType, limit, doneEssay, offset);
+                out = poolEssayList(wantType, limit, doneEssay, offset, { region, paperType });
                 if (!out.total)
                     return notReady(g, out);
             }

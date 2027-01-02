@@ -11,6 +11,7 @@ const modules = [
   { id: 'client/views/study-view', file: 'views/study-view.js' },
   { id: 'client/views/plan-view', file: 'views/plan-view.js' },
   { id: 'client/views/pool-view', file: 'views/pool-view.js' },
+  { id: 'client/views/papers-view', file: 'views/papers-view.js' },
 ];
 function stripModule(src) {
   // remove import lines for relative modules (bundler drops them at module top; all imports in these files are relative)

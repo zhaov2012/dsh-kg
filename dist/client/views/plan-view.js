@@ -347,7 +347,7 @@ export function NativePlanView({ api, onGo }) {
             return;
         }
         if (r.go === 'essay') {
-            onGo('essay', { auto: '1', type: r.essayType || '' });
+            onGo('essay', { mode: 'paper', region: '浙江', paperType: r.paperType || 'A类', auto: '1' });
             return;
         }
         onGo(r.go, {});

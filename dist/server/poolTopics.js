@@ -143,12 +143,17 @@ export function buildTopicsFromPool() {
  * 语义是「写过就不推」而不是「写对才不推」——否则同一道申论题会被无限重复推。
  * 去重后不足 limit 是可接受的（宁可少推，也不要推重复）。
  */
-export function poolEssayList(wantType, limit, doneIds, offset = 0) {
+export function poolEssayList(wantType, limit, doneIds, offset = 0, opts = {}) {
     const db = poolDb();
     if (!db)
         return { total: 0, questions: [], type: wantType || 'all' };
     const t = ESSAY_TYPES.find(x => x.key === wantType);
     const skip = (doneIds && typeof doneIds.has === 'function') ? doneIds : null;
+    const region = String((opts && opts.region) || '');
+    const paperType = String((opts && opts.paperType) || '');
+    const extraWhere = region === '浙江' ? " AND p.province = '浙江'" : region === '国考' ? " AND p.exam = '国考'" : '';
+    const typeWhere = paperType ? ' AND p.paper_type = ?' : '';
+    const extraArgs = paperType ? [paperType] : [];
     let rows = [];
     try {
         // v1.0.6：补 q.canonical_id —— 去重与写流水都靠它（选题卡片也一并透出）
@@ -159,7 +164,7 @@ export function poolEssayList(wantType, limit, doneIds, offset = 0) {
        FROM question_source qs
        JOIN paper p ON p.paper_id = qs.paper
        JOIN question q ON q.canonical_id = qs.canonical_id
-       WHERE qs.source_id = 'gwy-zhenti' AND p.subject = '申论' ORDER BY p.year DESC, qs.seq LIMIT ?`).all(Math.min(3000, Math.max(200, (limit + (Number(offset) || 0)) * 10)));
+       WHERE qs.source_id = 'gwy-zhenti' AND p.subject = '申论'${extraWhere}${typeWhere} ORDER BY p.year DESC, qs.seq LIMIT ?`).all(...extraArgs, Math.min(3000, Math.max(500, (limit + (Number(offset) || 0)) * 10)));
     }
     catch {
         rows = [];
@@ -183,7 +188,7 @@ export function poolEssayList(wantType, limit, doneIds, offset = 0) {
             continue;
         }
         out.push({
-            paperId: r.paper_id, exam: r.exam, year: r.year, paperType: r.paperType, no: Number(r.no || 0),
+            paperId: r.paper_id, exam: r.exam, region: String(r.paper_id || '').startsWith('国考') ? '国考' : String(r.paper_id || '').includes('/浙江/') ? '浙江' : (r.exam || ''), year: r.year, paperType: r.paperType, no: Number(r.no || 0),
             canonicalId: cid,
             stem: String(r.stem || ''), score: r.score == null ? null : Number(r.score),
             requirement: String(r.requirement || ''), relatedMaterials: String(r.relatedMaterials || ''),

@@ -2275,7 +2275,7 @@ function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs
                     } else if (wd && wd.go === 'essay') {
                         target = 0;
                     } else {
-                        target = Math.max(list.length, Math.round(Number(cp && cp.spec && cp.spec.dailyBudget) || 50));
+                        target = Math.max(list.length, Math.round(Number(cp && cp.spec && (cp.spec.weekdayBudget != null ? cp.spec.weekdayBudget : Math.round((Number(cp.spec.dailyBudget) || 50) * 7 / 5))) || 70));
                     }
                 } catch { target = list.length; }
             }
@@ -11169,21 +11169,24 @@ function kgSnackAllocation(profileModules, total) {
     });
 }
 
-function kgWeekdayWarmBudgets(base) {
-    const b = Math.max(1, Math.round(Number(base) || 50));
-    const weekly = b * 7;
-    const each = Math.floor(weekly / 5);
-    const rem = weekly - each * 5;
-    return [0, 1, 2, 3, 4].map((i) => each + (i < rem ? 1 : 0)).concat([0, 0]);
+function kgWeekdayWarmBudgets(weekdayBudget) {
+    const w = Math.max(30, Math.min(200, Math.round(Number(weekdayBudget) || 70)));
+    return [w, w, w, w, w, 0, 0];
+}
+function cycWb(cycle) {
+    const v = (cycle && cycle.spec && cycle.spec.weekdayBudget != null) ? cycle.spec.weekdayBudget
+        : ((cycle && cycle.plan && cycle.plan.weekdayBudget != null) ? cycle.plan.weekdayBudget
+        : ((cycle && cycle.spec && cycle.spec.dailyBudget != null) ? Math.round(Number(cycle.spec.dailyBudget) * 7 / 5) : 70));
+    return Math.max(30, Math.min(200, Math.round(Number(v) || 70)));
 }
 function cplanWarmupMix(cycle) {
     if (cycle && cycle.plan && typeof cycle.plan.warmupMix === 'string' && cycle.plan.warmupMix) {
         const parsedB = cycle.plan.warmupMix.split(',').reduce((acc, part) => acc + (parseInt(part.split(':')[1], 10) || 0), 0);
-        const b = Math.max(1, Math.min(500, Math.round(Number(cycle.spec && cycle.spec.dailyBudget) || 50)));
+        const b = cycWb(cycle);
         if (parsedB === b)
             return cycle.plan.warmupMix;
     }
-    const b = Math.max(1, Math.min(500, Math.round(Number(cycle && cycle.spec && cycle.spec.dailyBudget) || 50)));
+    const b = cycWb(cycle);
     return kgWarmupMix(b);
 }
 function NativePlanView({ api, onGo }) {
@@ -11212,7 +11215,7 @@ function NativePlanView({ api, onGo }) {
     const [rbMsg, setRbMsg] = React.useState('');
     const [rbErr, setRbErr] = React.useState('');
     // Daily budget controls (persisted to cycle-plan.json dailyBudget via /plan/cycle/budget).
-    const [budgetInput, setBudgetInput] = React.useState('50');
+    const [budgetInput, setBudgetInput] = React.useState('70');
     const [budgetBusy, setBudgetBusy] = React.useState(false);
     const [budgetMsg, setBudgetMsg] = React.useState('');
     const [budgetErr, setBudgetErr] = React.useState('');
@@ -11262,10 +11265,10 @@ function NativePlanView({ api, onGo }) {
         }).catch(() => { });
         return () => { cancelled = true; };
     }, [api, tick]);
-    const cycleDailyBudget = Math.max(30, Math.min(150, Math.round(Number(cycle && cycle.spec && cycle.spec.dailyBudget) || 50)));
+    const cycleWeekdayBudget = cycWb(cycle);
     React.useEffect(() => {
-        setBudgetInput(String(cycleDailyBudget));
-    }, [cycleDailyBudget]);
+        setBudgetInput(String(cycleWeekdayBudget));
+    }, [cycleWeekdayBudget]);
     React.useEffect(() => {
         if (selDay == null || !panelRef.current)
             return;
@@ -11318,7 +11321,7 @@ function NativePlanView({ api, onGo }) {
             if (Number(wd.warmBudget) > 0) return { target: Number(wd.warmBudget), mix: wd.warmMix || '' };
             if (wd.go === 'essay' || wd.essayOnly) { const dn = (doneDates && doneDates[dateStr]) || 0; return { target: dn, mix: '' }; }
         }
-        return { target: cycleDailyBudget, mix: kgWarmupMix(cycleDailyBudget) };
+        return { target: cycleWeekdayBudget, mix: kgWarmupMix(cycleWeekdayBudget) };
     };
     // 周期节奏跳转：practice 走模块刷题；exam=整卷答题模式；essay=申论
     // v1.0.6：essay 带 auto='1' —— 申论改为「自动挑一道没写过的题直入作答」
@@ -11328,32 +11331,42 @@ function NativePlanView({ api, onGo }) {
     // · 保温入口：全模块混合 50 题（政治 6 + 常识 6 + 资料 12 + 判断 11 + 言语 10 + 数量 5），题库抽题、固定顺序；
     // · 主攻加深：当天主攻模块额外 +N 题（周一政治 5+常识 5、周二资料 12…），单独成卷。
     const warmupMix = cplanWarmupMix(cycle);
-    const warmupSummary = kgWarmupSummary(cycleDailyBudget);
-    const wbArr = kgWeekdayWarmBudgets(cycleDailyBudget);
+    const warmupSummary = kgWarmupSummary(cycleWeekdayBudget);
+    const wbArr = kgWeekdayWarmBudgets(cycleWeekdayBudget);
     const wbByDate = (cycle && cycle.plan && Array.isArray(cycle.plan.weekDays))
         ? cycle.plan.weekDays.reduce((m, d, i) => { m[d.date] = d.warmBudget != null ? Number(d.warmBudget) : wbArr[i]; return m; }, {})
         : {};
     const saveBudget = (val) => {
         const n = Math.round(Number(val));
-        if (!Number.isFinite(n) || n < 30 || n > 150) {
-            setBudgetErr('请输入 30–150 之间的整数');
+        if (!Number.isFinite(n) || n < 30 || n > 200) {
+            setBudgetErr('请输入 30–200 之间的整数（工作日每天保温题量）');
             setBudgetMsg('');
             return;
         }
         setBudgetBusy(true);
         setBudgetErr('');
         setBudgetMsg('');
-        Promise.resolve(api('/plan/cycle/budget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dailyBudget: n }) }))
+        Promise.resolve(api('/plan/cycle/budget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ weekdayBudget: n }) }))
             .then((r) => {
                 setBudgetBusy(false);
                 if (!r || r.error || r.ok === false) {
                     setBudgetErr((r && r.error) ? String(r.error) : '保存失败');
                     return;
                 }
-                const savedB = Math.max(30, Math.min(150, Math.round(Number(r.dailyBudget) || n)));
-                setCycle((c) => c ? Object.assign({}, c, { spec: Object.assign({}, c.spec || {}, { dailyBudget: savedB }) }) : c);
+                const savedB = Math.max(30, Math.min(200, Math.round(Number(r.weekdayBudget != null ? r.weekdayBudget : n) || n)));
+                const sumB = kgWarmupSummary(savedB);
+                const mixB = kgWarmupMix(savedB);
+                setCycle((c) => c ? Object.assign({}, c, {
+                    spec: Object.assign({}, c.spec || {}, { weekdayBudget: savedB, dailyBudget: Math.max(1, Math.round(savedB * 5 / 7)) }),
+                    plan: c.plan ? Object.assign({}, c.plan, {
+                        weekdayBudget: savedB,
+                        weekdayWarmBudgets: [savedB, savedB, savedB, savedB, savedB, 0, 0],
+                        warmupSummary: sumB,
+                        weekDays: (c.plan.weekDays || []).map((d) => (d.go === 'practice' || d.contentKey === 'warm') ? Object.assign({}, d, { warmBudget: savedB, warmMix: mixB, warmSummary: sumB, content: '全模块保温（含周末分摊）：' + sumB + '；主攻加深：' + (d.boostLabel || '') }) : d),
+                    }) : c.plan,
+                }) : c);
                 setBudgetInput(String(savedB));
-                setBudgetMsg('日预算已保存为 ' + savedB + ' 题/天（保温与智能排程同步生效）');
+                setBudgetMsg('已保存并生效：周一～周五每天保温 ' + savedB + ' 题（' + sumB + '），周六、周日只做申论。刷新或重进计划页也会保留。');
                 setTick((t) => t + 1);
             })
             .catch((e) => {
@@ -11382,7 +11395,7 @@ function NativePlanView({ api, onGo }) {
                     onGo('practice', { module: r.module, srs: '0' });
                 return;
             }
-            const wb = r.warmBudget != null ? Number(r.warmBudget) : (wbByDate[r.date] != null ? wbByDate[r.date] : cycleDailyBudget);
+            const wb = r.warmBudget != null ? Number(r.warmBudget) : (wbByDate[r.date] != null ? wbByDate[r.date] : cycleWeekdayBudget);
             if (wb <= 0)
                 return;
             const mix = r.warmMix || kgWarmupMix(wb);
@@ -11492,40 +11505,43 @@ function NativePlanView({ api, onGo }) {
                             ? (doneDates && doneDates[d.date] > 0
                                 ? React.createElement("div", { style: { marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' } },
                                     (() => { const pt = dayPlanTarget(d.date); return React.createElement("button", { className: "kg-navbtn", "data-kg-review-day": d.date, style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#d97706)', color: '#fff', border: 0 }, onClick: () => goReviewDate(d.date, pt.target, pt.mix), title: '计划题量 ' + pt.target + ' 题：当天已做过的 ' + doneDates[d.date] + ' 题保留原答案与解析，差额补齐新题继续作答' }, (pt.target > 0 ? ('📋 继续完成 ' + pt.target + ' 题计划 ›') : ('📖 查看当天做过的 ' + doneDates[d.date] + ' 题 ›'))); })(),
-                                    React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goCycle(d, 'warmup'), title: '重新抽一套新题（不覆盖当天记录）' }, '🎲 再练一套新题 ' + (d.warmBudget != null ? d.warmBudget : cycleDailyBudget) + ' 题 ›'))
+                                    React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goCycle(d, 'warmup'), title: '重新抽一套新题（不覆盖当天记录）' }, '🎲 再练一套新题 ' + (d.warmBudget != null ? d.warmBudget : cycleWeekdayBudget) + ' 题 ›'))
                                 : React.createElement("div", { style: { marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' } },
-                                React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, 'data-kg-warmup-btn': String(d.warmBudget != null ? d.warmBudget : cycleDailyBudget), onClick: () => goCycle(d, 'warmup'), title: '全模块保温 ' + (d.warmBudget != null ? d.warmBudget : cycleDailyBudget) + ' 题：' + (d.warmSummary || warmupSummary) + '（题库抽题，按固定顺序 政治→常识→资料→判断→言语→数量）' }, '🔥 全模块保温 ' + (d.warmBudget != null ? d.warmBudget : cycleDailyBudget) + ' 题 ›'),
+                                React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, 'data-kg-warmup-btn': String(d.warmBudget != null ? d.warmBudget : cycleWeekdayBudget), onClick: () => goCycle(d, 'warmup'), title: '全模块保温 ' + (d.warmBudget != null ? d.warmBudget : cycleWeekdayBudget) + ' 题：' + (d.warmSummary || warmupSummary) + '（题库抽题，按固定顺序 政治→常识→资料→判断→言语→数量）' }, '🔥 全模块保温 ' + (d.warmBudget != null ? d.warmBudget : cycleWeekdayBudget) + ' 题 ›'),
                                 d.boost && Object.keys(d.boost).length
                                     ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700 }, onClick: () => goCycle(d, 'boost'), title: '主攻加深（额外题量，单独成卷）：' + (d.boostLabel || '') }, '🎯 主攻加深 ' + (d.boostLabel || '') + ' ›')
                                     : null,
                                 React.createElement("div", { style: { fontSize: 10, color: 'var(--text-faint)', lineHeight: 1.5 } }, '题库抽题 · 不走错题回炉')))
                             : React.createElement("button", { className: "kg-navbtn", "data-kg-essay-btn": d.date, style: d.go === 'essay' ? { fontSize: 11, padding: '4px 11px', marginTop: 6, fontWeight: 700, background: 'linear-gradient(135deg,#8b5cf6,#6366f1)', color: '#fff', border: 0 } : { fontSize: 10.5, padding: '2px 8px', marginTop: 6 }, onClick: () => goCycle(d) }, d.go === 'essay' ? '✍️ ' + (d.goLabel || '写申论 ›') : d.goLabel)) : null)))),
-            React.createElement("div", { "data-kg-weekend-note": "1", style: { fontSize: 11, color: '#6d28d9', background: 'rgba(139,92,246,.08)', borderRadius: 8, padding: '7px 10px', marginTop: 10, lineHeight: 1.6 } }, '📌 周末只做申论：周六、周日行测 0 题，原周末行测量已分摊到周一至周五（基准 ' + cycleDailyBudget + ' → 工作日每天 ' + wbArr.slice(0, 5).join(' / ') + ' 题，全周行测总量不变）。'),
+            React.createElement("div", { "data-kg-weekend-note": "1", style: { fontSize: 11, color: '#6d28d9', background: 'rgba(139,92,246,.08)', borderRadius: 8, padding: '7px 10px', marginTop: 10, lineHeight: 1.6 } }, '📌 周末只做申论：周六、周日行测 0 题；工作日每天固定保温 ' + cycleWeekdayBudget + ' 题（全周行测保温共 ' + (cycleWeekdayBudget * 5) + ' 题）。'),
             React.createElement("div", { 'data-kg-budget-box': '1', style: { marginTop: 12, padding: '10px 12px', border: '1px solid rgba(99,102,241,.22)', borderRadius: 10, background: 'rgba(99,102,241,.05)' } },
                 React.createElement("div", { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
-                    React.createElement("span", { style: { fontSize: 12, fontWeight: 800, color: '#4338ca' } }, '基准日预算（周末只排申论）'),
-                    [50, 60, 70, 80].map((v) => React.createElement("button", {
+                    React.createElement("span", { style: { fontSize: 12.5, fontWeight: 800, color: '#4338ca' } }, '工作日每天保温题量（周一～周五）'),
+                    [50, 60, 70, 80, 100].map((v) => React.createElement("button", {
                         key: 'qb' + v,
                         className: "kg-navbtn",
                         'data-kg-budget-preset': String(v),
-                        style: { fontSize: 11, padding: '3px 10px', fontWeight: 700, background: cycleDailyBudget === v ? 'rgba(99,102,241,.18)' : undefined },
+                        style: { fontSize: 11, padding: '3px 10px', fontWeight: 700, background: cycleWeekdayBudget === v ? 'rgba(99,102,241,.22)' : undefined },
                         disabled: budgetBusy,
-                        onClick: () => saveBudget(v),
+                        title: '点一下直接保存为每天 ' + v + ' 题',
+                        onClick: () => { setBudgetInput(String(v)); saveBudget(v); },
                     }, v + ' 题')),
                     React.createElement("input", {
-                        type: 'number', min: 30, max: 150, step: 1,
+                        type: 'number', min: 30, max: 200, step: 1,
                         value: budgetInput,
-                        'aria-label': '自定义日预算（30-150）',
+                        'aria-label': '工作日每天保温题量（30-200）',
                         'data-kg-budget-input': '1',
-                        style: { width: 72, fontSize: 12, padding: '3px 6px', borderRadius: 6, border: '1px solid rgba(148,163,184,.4)' },
+                        style: { width: 76, fontSize: 12, padding: '3px 6px', borderRadius: 6, border: '1px solid rgba(148,163,184,.4)' },
                         onChange: (e) => setBudgetInput(e.target.value),
                         onKeyDown: (e) => { if (e.key === 'Enter') saveBudget(budgetInput); },
                     }),
-                    React.createElement("button", { className: "kg-navbtn", 'data-kg-budget-save': '1', style: { fontSize: 11, padding: '3px 12px', fontWeight: 700 }, disabled: budgetBusy, onClick: () => saveBudget(budgetInput) }, budgetBusy ? '保存中…' : '保存日预算'),
-                    React.createElement("span", { style: { fontSize: 11, color: 'var(--text-muted)' } }, '默认 50，可填 30–150；此处是「原每天基准量」，系统会把周末 2 天的行测量摊进周一～周五')),
-                React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginTop: 5 } }, '分摊后工作日保温：周一～周五 ' + wbArr.slice(0, 5).join(' / ') + ' 题/天（基准 50 → 每天 ' + wbArr[0] + ' 题，示例分配：' + kgWarmupSummary(wbArr[0]) + '）；周六 / 周日行测 0 题、只做申论。全周行测共 ' + (wbArr.reduce((a, b) => a + b, 0)) + ' 题（= ' + cycleDailyBudget + ' × 7）'),
+                    React.createElement("button", { className: "kg-navbtn", 'data-kg-budget-save': '1', style: { fontSize: 11, padding: '4px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, disabled: budgetBusy, onClick: () => saveBudget(budgetInput) }, budgetBusy ? '保存中…' : '保存')),
+                React.createElement("div", { style: { fontSize: 11, color: 'var(--text-secondary)', marginTop: 6, lineHeight: 1.5 } },
+                    '点上方数字直接保存，或在框里输入后点「保存」（也可按回车）。保存后立即写入计划并更新上面所有卡片，重进页面依然生效；填的是实际每天做的题数，不再二次换算。'),
+                React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-muted)', marginTop: 4 } },
+                    '当前分配：周一～周五每天各 ' + cycleWeekdayBudget + ' 题（' + kgWarmupSummary(cycleWeekdayBudget) + '）；周六 / 周日 0 道行测、只做申论。'),
                 budgetErr ? React.createElement("div", { style: { fontSize: 11, color: '#dc2626', marginTop: 4 } }, budgetErr) : null,
-                budgetMsg ? React.createElement("div", { 'data-kg-budget-msg': '1', style: { fontSize: 11, color: '#047857', marginTop: 4 } }, budgetMsg) : null),
+                budgetMsg ? React.createElement("div", { 'data-kg-budget-msg': '1', style: { fontSize: 11, color: '#047857', marginTop: 4, fontWeight: 600 } }, '✅ ' + budgetMsg) : null),
             React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
                 React.createElement("button", { className: "kg-navbtn", style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#10b981,#0ea5e9)', color: '#fff', border: 0 }, onClick: openRebuild }, '🔁 重建每周计划'),
                 React.createElement("span", { style: { fontSize: 10.5, color: 'var(--text-muted)' } }, '换年份重开一轮：只改起始日与目标考试日，阶段 / 节奏 / 规则沿用现有规格'),

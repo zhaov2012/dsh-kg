@@ -73,6 +73,9 @@ export const DEFAULT_WARMUP = { '常识判断': 6, '政治理论': 6, '资料分
 
 /** Daily warmup budget bounds: default 50, user-adjustable 30..150 (persisted in cycle-plan.json). */
 export const DAILY_BUDGET_MIN = 30;
+const WEEKDAY_BUDGET_MIN = 30;
+const WEEKDAY_BUDGET_MAX = 200;
+const WEEKDAY_BUDGET_DEFAULT = 70;
 export const DAILY_BUDGET_MAX = 150;
 export const DAILY_BUDGET_DEFAULT = 50;
 export function normalizeDailyBudget(v, fallback = DAILY_BUDGET_DEFAULT) {
@@ -85,21 +88,30 @@ export function normalizeDailyBudget(v, fallback = DAILY_BUDGET_DEFAULT) {
  * 周末只做申论：周行测保温总量 = 基准日预算 × 7，守恒摊到周一～周五（周六/周日 = 0）。
  * 例：基准 50 → 周一至周五每天 70 题（5×70 = 350 = 7×50），不能整除时前余数天各 +1。
  */
+export function normalizeWeekdayBudget(v, fallback = WEEKDAY_BUDGET_DEFAULT) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    return Math.max(WEEKDAY_BUDGET_MIN, Math.min(WEEKDAY_BUDGET_MAX, Math.round(n)));
+}
+// Convert legacy dailyBudget (weekly = dailyBudget*7 spread over 7 days) to per-weekday budget.
+export function legacyDailyToWeekday(v) {
+    return normalizeWeekdayBudget(Math.round((Number(v) || 50) * 7 / 5));
+}
+export function weekdayWarmupBudgetsFromWeekday(weekdayBudget) {
+    const w = normalizeWeekdayBudget(weekdayBudget);
+    return [w, w, w, w, w, 0, 0];
+}
 export function weekdayWarmupBudgets(budget) {
-    const b = Math.max(1, Math.round(Number(budget) || DAILY_BUDGET_DEFAULT));
-    const weekly = b * 7;
-    const each = Math.floor(weekly / 5);
-    const rem = weekly - each * 5;
-    const monFri = [0, 1, 2, 3, 4].map((i) => each + (i < rem ? 1 : 0));
-    return [...monFri, 0, 0];
+    // Legacy helper kept for external callers: accepts old base dailyBudget.
+    return weekdayWarmupBudgetsFromWeekday(legacyDailyToWeekday(budget));
 }
 export function isWeekendDay(item) {
     const d = String((item && (item.weekday || item.day)) || '').trim();
     return d === '周六' || d === '周日';
 }
-export function warmBudgetForRhythm(item, baseBudget) {
+export function warmBudgetForRhythm(item, weekdayBudget) {
     if (isWeekendDay(item)) return 0;
-    const wbs = weekdayWarmupBudgets(baseBudget);
+    const wbs = weekdayWarmupBudgetsFromWeekday(weekdayBudget);
     const d = String((item && (item.day || item.weekday)) || '');
     const idx = WEEKDAYS.indexOf(d);
     return idx >= 0 && idx < 5 ? wbs[idx] : wbs[0];
@@ -108,7 +120,8 @@ export function warmBudgetForRhythm(item, baseBudget) {
 /** 默认规格：2028 备考周期（阶段/节奏/规则与《2028备考分周计划表》一致） */
 export const DEFAULT_SPEC = {
     version: 1,
-    dailyBudget: 50,
+    weekdayBudget: WEEKDAY_BUDGET_DEFAULT,
+    dailyBudget: 50, // legacy mirror kept for old readers (= round(weekdayBudget * 5 / 7))
     title: '备考周期计划（每周计划）',
     goal: '目标：国考行测 75 / 申论 70 —— 主线：行测做题速度与顺序（限时套题 + 每题最快解法）',
     startDate: '2026-12-14',
@@ -244,6 +257,7 @@ export function scalePhaseWeeks(phases, totalWeeks) {
 
 /** 规格 → 计划（阶段表 + 逐周日期 + 当前周 7 天节奏） */
 export function buildCyclePlan(spec, todayMs = Date.now()) {
+    spec = { ...spec, weekdayBudget: (spec && spec.weekdayBudget != null) ? normalizeWeekdayBudget(spec.weekdayBudget) : (spec && spec.dailyBudget != null ? legacyDailyToWeekday(spec.dailyBudget) : WEEKDAY_BUDGET_DEFAULT) };
     const startMs = parseDate(spec.startDate);
     const examMs = parseDate(spec.examDate);
     const phases = Array.isArray(spec.phases) ? spec.phases : [];
@@ -310,7 +324,7 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
             date: fmtDate(dMs),
             weekday: WEEKDAYS[wi],
             theme: r.theme || '',
-            content: warmupContentText(r, spec.dailyBudget),
+            content: warmupContentText(r, spec.weekdayBudget),
             module: canonModule(r.module),
             modules: canonList(r.modules),
             go: r.go || '',
@@ -320,9 +334,9 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
             boostLabel: r.boostLabel || '',
             essayOnly: !!(r.essayOnly || r.go === 'essay' || wi >= 5),
             essayType: r.essayType || '',
-            warmBudget: warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.dailyBudget),
-            warmMix: warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.dailyBudget) > 0 ? warmupMixString(warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.dailyBudget)) : '',
-            warmSummary: warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.dailyBudget) > 0 ? warmupSummaryText(warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.dailyBudget)) : '',
+            warmBudget: warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.weekdayBudget),
+            warmMix: warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.weekdayBudget) > 0 ? warmupMixString(warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.weekdayBudget)) : '',
+            warmSummary: warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.weekdayBudget) > 0 ? warmupSummaryText(warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.weekdayBudget)) : '',
             isToday: fmtDate(dMs) === fmtDate(todayMs),
         });
     }
@@ -342,9 +356,9 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
         boostLabel: todayR.boostLabel || '',
         essayOnly: !!(todayR.essayOnly || todayR.go === 'essay' || weekdayIndex(todayMs) >= 5),
         essayType: todayR.essayType || '',
-        warmBudget: warmBudgetForRhythm(todayR, spec.dailyBudget),
-        warmMix: warmBudgetForRhythm(todayR, spec.dailyBudget) > 0 ? warmupMixString(warmBudgetForRhythm(todayR, spec.dailyBudget)) : '',
-        warmSummary: warmBudgetForRhythm(todayR, spec.dailyBudget) > 0 ? warmupSummaryText(warmBudgetForRhythm(todayR, spec.dailyBudget)) : '',
+        warmBudget: warmBudgetForRhythm(todayR, spec.weekdayBudget),
+        warmMix: warmBudgetForRhythm(todayR, spec.weekdayBudget) > 0 ? warmupMixString(warmBudgetForRhythm(todayR, spec.weekdayBudget)) : '',
+        warmSummary: warmBudgetForRhythm(todayR, spec.weekdayBudget) > 0 ? warmupSummaryText(warmBudgetForRhythm(todayR, spec.weekdayBudget)) : '',
     };
     const phase = phaseTable.find((t) => focusWeek >= t.weekStart && focusWeek <= t.weekEnd) || null;
     return {
@@ -365,9 +379,9 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
         phaseTable,
         weeksList,
         dailyBudget: normalizeDailyBudget(spec.dailyBudget, DAILY_BUDGET_DEFAULT),
-        weekdayWarmBudgets: weekdayWarmupBudgets(spec.dailyBudget),
-        warmupMix: warmupMixString(warmBudgetForRhythm(rhythmOfWeekday(weekdayIndex(todayMs)), spec.dailyBudget) || weekdayWarmupBudgets(spec.dailyBudget)[0]),
-        warmupSummary: warmupSummaryText(spec.dailyBudget),
+        weekdayBudget: spec.weekdayBudget, weekdayWarmBudgets: weekdayWarmupBudgetsFromWeekday(spec.weekdayBudget),
+        warmupMix: warmupMixString(warmBudgetForRhythm(rhythmOfWeekday(weekdayIndex(todayMs)), spec.weekdayBudget) || weekdayWarmupBudgets(spec.weekdayBudget)[0]),
+        warmupSummary: warmupSummaryText(spec.weekdayBudget),
     };
 }
 
@@ -393,7 +407,7 @@ export function renderCycleMarkdown(spec, plan) {
     L.push('| 日 | 主题 | 内容 | 用插件哪个视图 |');
     L.push('|---|---|---|---|');
     for (const r of (spec.rhythm || [])) {
-        L.push('| ' + (r.day || '') + ' | ' + (r.theme || '') + ' | ' + warmupContentText(r, spec.dailyBudget) + ' | ' + (r.view || '') + ' |');
+        L.push('| ' + (r.day || '') + ' | ' + (r.theme || '') + ' | ' + warmupContentText(r, spec.weekdayBudget) + ' | ' + (r.view || '') + ' |');
     }
     L.push('');
     L.push('## 三、各阶段打法');
@@ -441,6 +455,7 @@ export function mergeSpec(saved) {
     if (!saved || typeof saved !== 'object')
         return base;
     const out = { ...base, ...saved };
+    out.weekdayBudget = (saved.weekdayBudget != null) ? normalizeWeekdayBudget(saved.weekdayBudget) : (saved.dailyBudget != null ? legacyDailyToWeekday(saved.dailyBudget) : WEEKDAY_BUDGET_DEFAULT);
     if (!Array.isArray(out.phases) || !out.phases.length)
         out.phases = base.phases;
     if (!Array.isArray(out.rhythm) || !out.rhythm.length)
@@ -462,7 +477,7 @@ export function mergeSpec(saved) {
             merged.contentKey = 'warm';
             if (!merged.boost) merged.boost = b.boost;
             if (!merged.boostLabel) merged.boostLabel = b.boostLabel;
-            merged.content = warmupContentText(merged, out.dailyBudget);
+            merged.content = warmupContentText(merged, out.weekdayBudget || legacyDailyToWeekday(out.dailyBudget));
             return merged;
         });
     }
@@ -470,7 +485,11 @@ export function mergeSpec(saved) {
     out.rules = base.rules;
     if (!Array.isArray(out.moduleOrder) || !out.moduleOrder.length)
         out.moduleOrder = base.moduleOrder;
-    out.dailyBudget = normalizeDailyBudget(out.dailyBudget, DAILY_BUDGET_DEFAULT);
+    // Resolve weekdayBudget: explicit new field wins; legacy dailyBudget converts via *7/5 (50 -> 70).
+    out.weekdayBudget = (saved.weekdayBudget != null)
+        ? normalizeWeekdayBudget(saved.weekdayBudget)
+        : (saved.dailyBudget != null ? legacyDailyToWeekday(saved.dailyBudget) : WEEKDAY_BUDGET_DEFAULT);
+    out.dailyBudget = Math.max(1, Math.round(out.weekdayBudget * 5 / 7));
     return out;
 }
 function stamp() {
@@ -537,21 +556,32 @@ export function makeCycleApi({ dataDir, getStore, getMaxDay }) {
             return { ok: true, spec, plan, files: { spec: specFile, md: mdFile }, mdExists: !!md, md: md.slice(0, 20000) };
         }
         if (path === '/api/plan/cycle/budget' && method === 'POST') {
-            // Update only dailyBudget; never touch dates, phases, progress, or rebuild files.
-            const rawB = (post || {}).dailyBudget;
-            const nb = Number(rawB);
-            if (!Number.isFinite(nb) || nb < DAILY_BUDGET_MIN || nb > DAILY_BUDGET_MAX) {
-                return { ok: false, error: '日预算需为 ' + DAILY_BUDGET_MIN + '–' + DAILY_BUDGET_MAX + ' 之间的整数（题/天）' };
+            // Persist weekdayBudget (per-weekday warmup count). Legacy dailyBudget also accepted.
+            const p = post || {};
+            let nb;
+            if (p.weekdayBudget != null) {
+                nb = Number(p.weekdayBudget);
+                if (!Number.isFinite(nb) || nb < WEEKDAY_BUDGET_MIN || nb > WEEKDAY_BUDGET_MAX) {
+                    return { ok: false, error: '工作日保温题量需为 ' + WEEKDAY_BUDGET_MIN + '–' + WEEKDAY_BUDGET_MAX + ' 之间的整数（题/天）' };
+                }
+                nb = Math.round(nb);
+            } else {
+                const rawB = p.dailyBudget;
+                nb = Number(rawB);
+                if (!Number.isFinite(nb) || nb < DAILY_BUDGET_MIN || nb > DAILY_BUDGET_MAX) {
+                    return { ok: false, error: '日预算需为 ' + DAILY_BUDGET_MIN + '–' + DAILY_BUDGET_MAX + ' 之间的整数（题/天）' };
+                }
+                nb = legacyDailyToWeekday(nb);
             }
             const cur = getSpec(wsRaw);
-            const next = { ...cur, dailyBudget: Math.round(nb), updatedAt: new Date().toISOString() };
+            const next = { ...cur, weekdayBudget: nb, dailyBudget: Math.max(1, Math.round(nb * 5 / 7)), updatedAt: new Date().toISOString() };
             try {
                 writeCycleSpec(dataDir, next);
             }
             catch (e) {
                 return { ok: false, error: '写入 cycle-plan.json 失败：' + (e && e.message ? e.message : String(e)) };
             }
-            return { ok: true, dailyBudget: next.dailyBudget, spec: next };
+            return { ok: true, weekdayBudget: next.weekdayBudget, dailyBudget: next.dailyBudget, spec: next };
         }
         if (path === '/api/plan/cycle/rebuild' && method === 'POST') {
             const body = post || {};

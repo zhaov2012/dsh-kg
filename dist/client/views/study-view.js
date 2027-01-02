@@ -1013,7 +1013,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
                     } else if (wd && wd.go === 'essay') {
                         target = 0;
                     } else {
-                        target = Math.max(list.length, Math.round(Number(cp && cp.spec && cp.spec.dailyBudget) || 50));
+                        target = Math.max(list.length, Math.round(Number(cp && cp.spec && (cp.spec.weekdayBudget != null ? cp.spec.weekdayBudget : Math.round((Number(cp.spec.dailyBudget) || 50) * 7 / 5))) || 70));
                     }
                 } catch { target = list.length; }
             }

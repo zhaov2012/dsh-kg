@@ -15,7 +15,7 @@
  * 崩溃安全：输入形状不符一律返回 { error }（HTTP 200），绝不向路由层冒泡。
  */
 import { weaknessWeight } from '../shared/kernel.js';
-import { weekdayWarmupBudgets } from './planCycle.js';
+import { normalizeWeekdayBudget, legacyDailyToWeekday, weekdayWarmupBudgetsFromWeekday } from './planCycle.js';
 const entries = (o) => Object.entries(o || {});
 /**
  * 模块弱度：复用 kernel 弱点公式（cycle-50 收敛）——无数据模块给 rate=0 →
@@ -84,9 +84,10 @@ export function schedulePlan(plan, byModule, wrongBook, opts) {
         // 正解 = **最大余数法（Hamilton apportionment）**：先取整（floor），再把剩余名额
         // 按小数部分从大到小逐个 +1（并列时按 basis 既有稳定序，保证确定性）。
         // 守恒证明：Σfloor ≤ B 且 Σfloor ≥ B-n，剩余 R = B-Σfloor ∈ [0, n)，逐个 +1 后恰为 B。
-        const DAILY_BUDGET = (opts && Number.isFinite(Number(opts.dailyBudget)) && Number(opts.dailyBudget) > 0)
-            ? Math.max(30, Math.min(150, Math.round(Number(opts.dailyBudget))))
-            : 50;
+        const WEEKDAY_B = (opts && Number.isFinite(Number(opts.weekdayBudget)) && Number(opts.weekdayBudget) > 0)
+            ? normalizeWeekdayBudget(opts.weekdayBudget)
+            : ((opts && Number.isFinite(Number(opts.dailyBudget)) && Number(opts.dailyBudget) > 0) ? legacyDailyToWeekday(opts.dailyBudget) : 70);
+        const DAILY_BUDGET = WEEKDAY_B;
         // 保温保底（行测 75 分线的每日结构：每模块每天都碰；资料/判断权重最高，数量只保温）。
         // 错题积压每 5 题 +1 题加量；预算溢出时按 W 从低到高砍到 50（保温层优先存活）。
         const WARMUP_FLOOR = { '政治理论': 6, '常识判断': 6, '资料分析': 12, '判断推理': 11, '言语理解与表达': 10, '数量关系': 5 };
@@ -100,7 +101,7 @@ export function schedulePlan(plan, byModule, wrongBook, opts) {
             const t = String(m || '').trim();
             return (typeof o.canonModule === 'function') ? o.canonModule(t) : t;
         };
-        const weekdayB = weekdayWarmupBudgets(DAILY_BUDGET);
+        const weekdayB = weekdayWarmupBudgetsFromWeekday(WEEKDAY_B);
         const cycleOfDay = (i) => {
             if (!day1Ms || !rhythm.length)
                 return null;
@@ -208,7 +209,7 @@ export function schedulePlan(plan, byModule, wrongBook, opts) {
         });
         return {
             schedule,
-            dailyBudget: DAILY_BUDGET,
+            dailyBudget: DAILY_BUDGET, weekdayBudget: WEEKDAY_B,
             weekdayWarmBudgets: weekdayB,
             profile: {
                 hasProfile,

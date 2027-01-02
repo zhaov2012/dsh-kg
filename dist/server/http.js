@@ -972,6 +972,7 @@ async function coreApi(path, params, post, method, wsRaw, port) {
             day1: p.planStart,
             rhythm: cspec && cspec.rhythm,
             dailyBudget: cspec && cspec.dailyBudget,
+            weekdayBudget: cspec && cspec.weekdayBudget,
             canonModule,
         });
     }

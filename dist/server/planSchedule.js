@@ -15,6 +15,7 @@
  * 崩溃安全：输入形状不符一律返回 { error }（HTTP 200），绝不向路由层冒泡。
  */
 import { weaknessWeight } from '../shared/kernel.js';
+import { weekdayWarmupBudgets } from './planCycle.js';
 const entries = (o) => Object.entries(o || {});
 /**
  * 模块弱度：复用 kernel 弱点公式（cycle-50 收敛）——无数据模块给 rate=0 →
@@ -99,6 +100,7 @@ export function schedulePlan(plan, byModule, wrongBook, opts) {
             const t = String(m || '').trim();
             return (typeof o.canonModule === 'function') ? o.canonModule(t) : t;
         };
+        const weekdayB = weekdayWarmupBudgets(DAILY_BUDGET);
         const cycleOfDay = (i) => {
             if (!day1Ms || !rhythm.length)
                 return null;
@@ -107,22 +109,30 @@ export function schedulePlan(plan, byModule, wrongBook, opts) {
             const hit = rhythm.find((r) => String((r && r.day) || '') === name);
             if (!hit)
                 return null;
+            const essayOnly = wi >= 5 || String(hit.go || '') === 'essay' || !!hit.essayOnly;
+            const warmBudget = essayOnly ? 0 : weekdayB[wi];
             return {
                 date: new Date(day1Ms + i * 86400000).toISOString().slice(0, 10),
                 weekday: name,
-                theme: hit.theme || '',
-                module: canonOf(hit.module),
-                modules: (Array.isArray(hit.modules) ? hit.modules : []).map(canonOf),
-                go: String(hit.go || ''),
+                theme: essayOnly ? (hit.theme || '申论日（只做申论）') : (hit.theme || ''),
+                module: essayOnly ? '' : canonOf(hit.module),
+                modules: essayOnly ? [] : (Array.isArray(hit.modules) ? hit.modules : []).map(canonOf),
+                go: essayOnly ? 'essay' : String(hit.go || ''),
+                essayOnly,
+                warmBudget,
             };
         };
         const basisByModule = new Map(basis.map((x) => [x.module, x]));
         const schedule = days.map((d, i) => {
             const cyc = cycleOfDay(i);
             const examDay = !!(cyc && cyc.go === 'exam');
-            const primary = (cyc && cyc.module && basisByModule.get(cyc.module))
+            const essayDay = !!(cyc && (cyc.essayOnly || cyc.go === 'essay'));
+            const dayWarmBudget = cyc ? Number(cyc.warmBudget) || 0 : DAILY_BUDGET;
+            const budgetForDay = examDay || essayDay ? 0 : dayWarmBudget;
+            const primary = essayDay || examDay ? null
+                : ((cyc && cyc.module && basisByModule.get(cyc.module))
                 ? basisByModule.get(cyc.module)
-                : (examDay ? null : basis[i % basis.length]);
+                : basis[i % basis.length]);
             // 分配 = 保温保底 + 弱点加量（积压每 5 题 +1），再守恒到 DAILY_BUDGET：
             //   溢出 → 按 W 升序砍（保温层存活优先，弱模块多出来的让给超预算的高 W 项）；
             //   不足 → 按 W 降序补（弱模块优先受益）。
@@ -132,8 +142,8 @@ export function schedulePlan(plan, byModule, wrongBook, opts) {
             // 保底满额（每模块每天都碰）：无画像=WARMUP_FLOOR 原值；有画像=满额起点，
             // 加量资金从「达标模块」（rate ≥ 目标线）匀出（每模块最多让 floor-4，下限 4 题不击穿），
             // 按「目标线缺口 gap」分给未达标模块；积压（未掌握错题/5）额外加量，超 50 按 W 升序砍。
-            const floors = basis.map(x => floorOf(x) + Math.floor((x.backlog || 0) / 5));
-            if (hasProfile) {
+            const floors = budgetForDay <= 0 ? basis.map(() => 0) : basis.map(x => floorOf(x) + Math.floor((x.backlog || 0) / 5));
+            if (hasProfile && budgetForDay > 0) {
                 const donorIdx = basis.map((x, idx) => ({ x, idx }))
                     .filter(({ x }) => x.rate != null && x.gap <= 0 && (floorOf(x) - 4) > 0)
                     .map(({ x, idx }) => ({ idx, give: floorOf(x) - 4 }));
@@ -157,25 +167,28 @@ export function schedulePlan(plan, byModule, wrongBook, opts) {
                         floors[d.idx] += Math.round(d.give * (fund / giveSum) * 0) + Math.floor(d.give * (fund / giveSum));
                 }
             }
-            // 守恒到 50：溢出按 W 升序砍（>1 才砍），不足按 W 降序补（Hamilton 余数，确定性）
+            // 守恒到当日预算（周末申论日 = 0）：溢出按 W 升序砍（>1 才砍），不足按 W 降序补
             let total = floors.reduce((s, v) => s + v, 0);
-            if (total > DAILY_BUDGET) {
+            if (budgetForDay <= 0) {
+                for (let k = 0; k < floors.length; k++) floors[k] = 0;
+            }
+            else if (total > budgetForDay) {
                 const cutOrder = basis.map((x, idx) => ({ idx, W: x.W })).sort((a, b) => a.W - b.W || b.idx - a.idx);
-                let over = total - DAILY_BUDGET;
+                let over = total - budgetForDay;
                 for (const { idx } of cutOrder) {
                     while (over > 0 && floors[idx] > 1) { floors[idx]--; over--; }
                     if (over <= 0) break;
                 }
             }
-            else if (total < DAILY_BUDGET) {
+            else if (total < budgetForDay) {
                 const addOrder = basis.map((x, idx) => ({ idx, W: x.W })).sort((a, b) => b.W - a.W || a.idx - b.idx);
-                let under = DAILY_BUDGET - total;
+                let under = budgetForDay - total;
                 for (const { idx } of addOrder) {
                     while (under > 0) { floors[idx]++; under--; }
                     if (under <= 0) break;
                 }
             }
-            const focus = basis.map((x, xi) => ({
+            const focus = budgetForDay <= 0 ? [] : basis.map((x, xi) => ({
                 module: x.module,
                 weight: +(x.W / sumW).toFixed(4),
                 suggested: Math.max(0, floors[xi]),
@@ -188,12 +201,15 @@ export function schedulePlan(plan, byModule, wrongBook, opts) {
                 primaryRate: primary && typeof primary.rate === 'number' ? Math.round(primary.rate * 100) + '%' : (primary ? '新模块' : ''),
                 backlog: primary ? primary.backlog : 0,
                 examDay,
+                essayDay,
+                warmBudget: budgetForDay,
                 cycle: cyc,
             };
         });
         return {
             schedule,
             dailyBudget: DAILY_BUDGET,
+            weekdayWarmBudgets: weekdayB,
             profile: {
                 hasProfile,
                 modules: basis.map(x => ({ module: x.module, rate: typeof x.rate === 'number' ? Math.round(x.rate * 100) + '%' : null, backlog: x.backlog, W: +x.W.toFixed(3) })),

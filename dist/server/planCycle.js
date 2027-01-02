@@ -81,6 +81,29 @@ export function normalizeDailyBudget(v, fallback = DAILY_BUDGET_DEFAULT) {
         return fallback;
     return Math.max(DAILY_BUDGET_MIN, Math.min(DAILY_BUDGET_MAX, Math.round(n)));
 }
+/**
+ * 周末只做申论：周行测保温总量 = 基准日预算 × 7，守恒摊到周一～周五（周六/周日 = 0）。
+ * 例：基准 50 → 周一至周五每天 70 题（5×70 = 350 = 7×50），不能整除时前余数天各 +1。
+ */
+export function weekdayWarmupBudgets(budget) {
+    const b = Math.max(1, Math.round(Number(budget) || DAILY_BUDGET_DEFAULT));
+    const weekly = b * 7;
+    const each = Math.floor(weekly / 5);
+    const rem = weekly - each * 5;
+    const monFri = [0, 1, 2, 3, 4].map((i) => each + (i < rem ? 1 : 0));
+    return [...monFri, 0, 0];
+}
+export function isWeekendDay(item) {
+    const d = String((item && (item.weekday || item.day)) || '').trim();
+    return d === '周六' || d === '周日';
+}
+export function warmBudgetForRhythm(item, baseBudget) {
+    if (isWeekendDay(item)) return 0;
+    const wbs = weekdayWarmupBudgets(baseBudget);
+    const d = String((item && (item.day || item.weekday)) || '');
+    const idx = WEEKDAYS.indexOf(d);
+    return idx >= 0 && idx < 5 ? wbs[idx] : wbs[0];
+}
 
 /** 默认规格：2028 备考周期（阶段/节奏/规则与《2028备考分周计划表》一致） */
 export const DEFAULT_SPEC = {
@@ -101,23 +124,24 @@ export const DEFAULT_SPEC = {
         { key: 'P6', name: '省考延续', weeks: 3, goal: '浙江省考适配', accept: '按当年公告校准模块权重；常识 / 公文 / 时政每天 20 分钟保温', notes: ['国考结束到省考之间不松懈：每天 50 题保温，隔天 1 套', '提前 2 周专项补短板（综合类 A 卷差异集中在常识、公文、时政）'] },
     ],
     rhythm: [
-        // 固定做题顺序（用户 2026-12-11 定）：时政/常识 → 资料分析 → 判断推理 → 言语理解 → 数量关系
-        { day: '周一', theme: '时政 · 常识（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题，按固定顺序作答）；主攻加深：政治 5 + 常识 5（共 10 题）', module: '政治理论', modules: ['政治理论', '常识判断'], boost: { '政治理论': 5, '常识判断': 5 }, boostLabel: '政治 5 + 常识 5（共 10 题）', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
-        { day: '周二', theme: '资料分析（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：资料 +12 题限时 ≤48s/题（百化分 / 截位 / 比重反推，错题当天归因）', module: '资料分析', boost: { '资料分析': 12 }, boostLabel: '资料 +12 题', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
-        { day: '周三', theme: '判断推理（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：判断 +11 题（图推 13 类规律 / 定义 / 类比 / 逻辑轮换）', module: '判断推理', boost: { '判断推理': 11 }, boostLabel: '判断 +11 题', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
-        { day: '周四', theme: '言语理解（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：言语 +10 题（逻辑填空成语辨析 / 片段阅读隔天轮换）', module: '言语理解与表达', boost: { '言语理解与表达': 10 }, boostLabel: '言语 +10 题', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
-        { day: '周五', theme: '数量关系（主攻）', content: '全模块保温：时政/常识 12 + 资料 12 + 判断 11 + 言语 10 + 数量 5（共 50 题）；主攻加深：数量 +5 题只攻高频题型（工程 / 行程 / 利润 / 排列组合 / 概率），难题直接跳过', module: '数量关系', boost: { '数量关系': 5 }, boostLabel: '数量 +5 题', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
-        { day: '周六', theme: '整卷 #1', content: '行测整卷 120 分钟（9:00–11:00 对齐考试时段，按 时政/常识 → 资料 → 判断 → 言语 → 数量 作答）+ 复盘 60 分钟；目标 ≤120 分钟做完、错题 ≤33', module: '', go: 'exam', goLabel: '开整卷 ›', view: '真题卷（📝 答题模式）' },
-        { day: '周日', theme: '整卷 #2 + 申论 + 校准', content: '整卷 #2：行测 120 分钟（或时间紧改 60 题 90 分钟半套）+ 快复盘 30 分钟；申论 90 分钟（小题与大作文隔周交替，按 70 分采分线批改）+ 本周错题全部回炉 + 下周排程校准（每月首个周日加做月度体检）', module: '', go: 'exam', goLabel: '开整卷 ›', view: '真题卷 ＋ 申论 ＋ 错题本' },
+        // 固定做题顺序：时政/常识 → 资料分析 → 判断推理 → 言语理解 → 数量关系
+        // 周末只做申论：周六/周日行测量守恒摊入周一至周五（contentKey='warm' 由 warmupContentText 动态生成题量文案）
+        { day: '周一', theme: '时政 · 常识（主攻）', contentKey: 'warm', module: '政治理论', modules: ['政治理论', '常识判断'], boost: { '政治理论': 5, '常识判断': 5 }, boostLabel: '政治 5 + 常识 5（共 10 题）', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
+        { day: '周二', theme: '资料分析（主攻）', contentKey: 'warm', module: '资料分析', boost: { '资料分析': 12 }, boostLabel: '资料 +12 题限时 ≤48s/题（百化分 / 截位 / 比重反推，错题当天归因）', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
+        { day: '周三', theme: '判断推理（主攻）', contentKey: 'warm', module: '判断推理', boost: { '判断推理': 11 }, boostLabel: '判断 +11 题（图推 13 类规律 / 定义 / 类比 / 逻辑轮换）', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
+        { day: '周四', theme: '言语理解（主攻）', contentKey: 'warm', module: '言语理解与表达', boost: { '言语理解与表达': 10 }, boostLabel: '言语 +10 题（逻辑填空成语辨析 / 片段阅读隔天轮换）', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
+        { day: '周五', theme: '数量关系（主攻）', contentKey: 'warm', module: '数量关系', boost: { '数量关系': 5 }, boostLabel: '数量 +5 题只攻高频题型（工程 / 行程 / 利润 / 排列组合 / 概率），难题直接跳过', go: 'practice', goLabel: '去练 ›', view: '刷题 ＋ 计划' },
+        { day: '周六', theme: '申论日 · 小题与公文（只做申论）', essayOnly: true, content: '只做申论（行测 0 题，原周末行测量已分摊到周一至周五）：小题 1–2 道（概括 / 分析 / 对策轮换）或公文 1 篇（60–90 分钟），按 70 分采分点逐条批改复盘', module: '', go: 'essay', goLabel: '写申论 ›', view: '申论', essayType: '' },
+        { day: '周日', theme: '申论日 · 整篇成文与复盘（只做申论）', essayOnly: true, content: '只做申论（行测 0 题，原周末行测量已分摊到周一至周五）：大作文或应用文整篇限时 90 分钟 + 对照范文逐段批改、素材复盘（错题想回炉可到错题本自选，不强排）', module: '', go: 'essay', goLabel: '写申论 ›', view: '申论', essayType: '' },
     ],
     moduleOrder: ['政治理论', '常识判断', '资料分析', '判断推理', '言语理解与表达', '数量关系'],
     rules: [
-        '每天 50 题由插件「计划」页按弱点 × 积压自动排程（题量自动、顺序固定）：时政/常识 → 资料分析 → 判断推理 → 言语理解 → 数量关系；每个模块每天都碰（保温不欠账），当天主攻模块见周期节奏；做错的题当天即进错题本，周日统一回炉清零。',
-        '整卷只在「真题卷」用 📝 答题模式做；🎓 学习 / 📖 全卷用于复盘和查解析，不能计时。',
-        '整卷每周 2 套雷打不动（做题速度慢是第一痛点，只有整卷能练混合切换与时间分配）；某周整卷连续 2 次没做完 → 下一周第 2 套减为 60 题 90 分钟半套，差额不加回专项。',
-        '某模块正确率低于阶段线 10 个点 → 该模块连续 3 周每天加 30 分钟专项，其余模块量不变。',
-        '连续两周工作量没做完 → 先砍常识 / 政治（保底 15 分钟碎片），再砍数量关系难题，资料 / 判断 / 言语保温量与每周 2 套整卷绝不动。',
-        '生病 / 出差 → 只保「每天 50 题保温 + 每周第 1 套整卷」，其余全部顺延，不补量。',
+        '周末只做申论：周六 / 周日行测 0 题，原周末行测量（基准日预算 × 2）守恒分摊到周一至周五（基准 50 → 工作日每天 70 题，全周总量不变）。',
+        '工作日保温由插件「计划」页按弱点 × 积压自动排程（题量自动、顺序固定）：时政/常识 → 资料分析 → 判断推理 → 言语理解 → 数量关系；做错的题当天进错题本，工作日可穿插回炉。',
+        '申论周末两天集中突破：周六小题 / 公文（60–90 分钟），周日整篇限时成文（90 分钟）+ 采分点批改与素材复盘；想练申论小题平时也可随时进「申论」页加餐。',
+        '整卷想练时可在工作日用「真题卷」📝 答题模式（120 分钟）自测，或把某天工作日保温换成半套限时；🎓 学习 / 📖 全卷用于复盘和查解析，不计时。',
+        '某模块正确率低于阶段线 10 个点 → 用「计划」页今日加餐 / 主攻加深针对该模块加量，不必挤占周末申论时间。',
+        '生病 / 出差 → 工作日只保核心模块保温，周末照常只做申论、不加量。',
     ],
 };
 
@@ -154,7 +178,8 @@ export function allocateByWeights(weights, total) {
 
 /** Warmup module allocation for a daily budget, ordered by WARMUP_ORDER; sum always equals budget. */
 export function warmupAllocation(budget) {
-    const b = normalizeDailyBudget(budget, DAILY_BUDGET_DEFAULT);
+    const raw = Number(budget);
+    const b = (Number.isFinite(raw) && raw >= 0) ? Math.min(500, Math.round(raw)) : DAILY_BUDGET_DEFAULT;
     const alloc = allocateByWeights(WARMUP_ORDER.map((m) => ({ key: m, weight: DEFAULT_WARMUP[m] || 5 })), b);
     return WARMUP_ORDER.map((m) => {
         const hit = alloc.find((x) => x.key === m);
@@ -169,13 +194,21 @@ export function warmupSummaryText(budget) {
     const b = alloc.reduce((s, x) => s + x.count, 0);
     return alloc.map((x) => WARMUP_SHORT[x.module] + ' ' + x.count).join(' + ') + '（共 ' + b + ' 题）';
 }
-function warmupContentText(item, budget) {
-    const raw = String((item && item.content) || '');
+export function warmupContentText(item, budget) {
+    const it = item || {};
+    if (it.go === 'essay' || isWeekendDay(it) || it.essayOnly) {
+        const rawW = String(it.content || '');
+        return rawW || '只做申论（行测 0 题，周末行测量已分摊到周一至周五）。';
+    }
+    const wb = warmBudgetForRhythm(it, budget);
+    const boostTail = it.boostLabel ? ('；主攻加深：' + it.boostLabel) : '';
+    if (it.contentKey === 'warm' || isWeekendDay(it) || String(it.go) === 'practice') {
+        return '全模块保温（含周末分摊）：' + warmupSummaryText(wb) + boostTail;
+    }
+    const raw = String(it.content || '');
     if (!raw.includes('全模块保温'))
         return raw;
-    const tailIdx = raw.indexOf('；主攻加深');
-    const tail = tailIdx >= 0 ? raw.slice(tailIdx) : '';
-    return '全模块保温：' + warmupSummaryText(budget) + tail;
+    return '全模块保温（含周末分摊）：' + warmupSummaryText(wb) + (boostTail || (raw.includes('；主攻加深') ? raw.slice(raw.indexOf('；主攻加深')) : ''));
 }
 
 /** 阶段周数按目标总周数等比缩放（返回实际周数数组；总和即有效总周数） */
@@ -285,6 +318,11 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
             view: r.view || '',
             boost: (r.boost && typeof r.boost === 'object') ? r.boost : {},
             boostLabel: r.boostLabel || '',
+            essayOnly: !!(r.essayOnly || r.go === 'essay' || wi >= 5),
+            essayType: r.essayType || '',
+            warmBudget: warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.dailyBudget),
+            warmMix: warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.dailyBudget) > 0 ? warmupMixString(warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.dailyBudget)) : '',
+            warmSummary: warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.dailyBudget) > 0 ? warmupSummaryText(warmBudgetForRhythm({ ...r, weekday: WEEKDAYS[wi] }, spec.dailyBudget)) : '',
             isToday: fmtDate(dMs) === fmtDate(todayMs),
         });
     }
@@ -302,6 +340,11 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
         view: todayR.view || '',
         boost: (todayR.boost && typeof todayR.boost === 'object') ? todayR.boost : {},
         boostLabel: todayR.boostLabel || '',
+        essayOnly: !!(todayR.essayOnly || todayR.go === 'essay' || weekdayIndex(todayMs) >= 5),
+        essayType: todayR.essayType || '',
+        warmBudget: warmBudgetForRhythm(todayR, spec.dailyBudget),
+        warmMix: warmBudgetForRhythm(todayR, spec.dailyBudget) > 0 ? warmupMixString(warmBudgetForRhythm(todayR, spec.dailyBudget)) : '',
+        warmSummary: warmBudgetForRhythm(todayR, spec.dailyBudget) > 0 ? warmupSummaryText(warmBudgetForRhythm(todayR, spec.dailyBudget)) : '',
     };
     const phase = phaseTable.find((t) => focusWeek >= t.weekStart && focusWeek <= t.weekEnd) || null;
     return {
@@ -322,7 +365,8 @@ export function buildCyclePlan(spec, todayMs = Date.now()) {
         phaseTable,
         weeksList,
         dailyBudget: normalizeDailyBudget(spec.dailyBudget, DAILY_BUDGET_DEFAULT),
-        warmupMix: warmupMixString(spec.dailyBudget),
+        weekdayWarmBudgets: weekdayWarmupBudgets(spec.dailyBudget),
+        warmupMix: warmupMixString(warmBudgetForRhythm(rhythmOfWeekday(weekdayIndex(todayMs)), spec.dailyBudget) || weekdayWarmupBudgets(spec.dailyBudget)[0]),
         warmupSummary: warmupSummaryText(spec.dailyBudget),
     };
 }
@@ -404,21 +448,26 @@ export function mergeSpec(saved) {
     else {
         // kg-PLAN-05：存量 cycle-plan.json 的 rhythm 早于 boost 字段 → 按 day 补齐默认 boost/boostLabel，
         // 并把「全模块保温…」文案的加深尾句与 boostLabel 对齐（保温文案保留存量表述）。
-        out.rhythm = out.rhythm.map((item) => {
-            const b = base.rhythm.find((x) => x.day === (item && item.day));
-            if (!b) return item;
+        // 周末只排申论迁移：即使存量 cycle-plan.json 里周六/周日是旧的「整卷 #1 / #2」（go=exam），也统一迁移为申论日。
+        const savedByDay = new Map(out.rhythm.map((it) => [String((it && it.day) || ''), it]));
+        out.rhythm = base.rhythm.map((b) => {
+            const item = savedByDay.get(b.day);
+            if (isWeekendDay(b)) {
+                return { ...b };
+            }
+            if (!item) return { ...b };
             const merged = { ...b, ...item };
+            merged.go = 'practice';
+            merged.goLabel = b.goLabel;
+            merged.contentKey = 'warm';
             if (!merged.boost) merged.boost = b.boost;
             if (!merged.boostLabel) merged.boostLabel = b.boostLabel;
-            if (typeof merged.content === 'string' && b.boost && merged.content.includes('全模块保温')) {
-                const head = merged.content.split('；主攻加深')[0];
-                merged.content = head + '；主攻加深：' + merged.boostLabel + ' · 题库抽题';
-            }
+            merged.content = warmupContentText(merged, out.dailyBudget);
             return merged;
         });
     }
-    if (!Array.isArray(out.rules) || !out.rules.length)
-        out.rules = base.rules;
+    // 旧模板 rules 含「整卷每周 2 套雷打不动 / 每天 50 题」与周末只排申论冲突 → 一律采用新默认规则
+    out.rules = base.rules;
     if (!Array.isArray(out.moduleOrder) || !out.moduleOrder.length)
         out.moduleOrder = base.moduleOrder;
     out.dailyBudget = normalizeDailyBudget(out.dailyBudget, DAILY_BUDGET_DEFAULT);

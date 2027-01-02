@@ -214,10 +214,15 @@ function resumeBannerText(m) {
     return '上次练到「' + ((m && m.module) || '未记录模块') + '」· ' + String((m && m.question && m.question.stem) || '').slice(0, 26) + '…';
 }
 
-export function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs, initialKadian = '', initialCategory = '', initialQuestionId = '', initialMix = '', initialMixLabel = '', initialReviewDate = '' }) {
+export function NativePracticeView({ api, onGoWrongbook, initialModule = '', initialSrs, initialKadian = '', initialCategory = '', initialQuestionId = '', initialMix = '', initialMixLabel = '', initialReviewDate = '', initialReviewTarget = 0, initialReviewMix = '' }) {
     const [reviewDate, setReviewDate] = React.useState(String(initialReviewDate || ''));
     const reviewRef = React.useRef(String(initialReviewDate || ''));
+    const pureReviewRef = React.useRef(false);
     reviewRef.current = reviewDate;
+    // Preset (already-done) positions in a target-sized paper: revealed read-only and locked.
+    const [presetSet, setPresetSet] = React.useState(() => new Set());
+    const presetRef = React.useRef(new Set());
+    presetRef.current = presetSet;
     const MODULES = ['判断推理', '言语理解与表达', '数量关系', '资料分析', '常识判断', '政治理论'];
     /**
      * cycle-66（用户要求「改为每次固定几道答题卷」）：一轮练习 = 固定 N 题的一张卷。
@@ -335,12 +340,16 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
         return undefined;
     }, [q, posNo, result, sel, module]);
     // 本次统计从已提交答案/判分结果派生：重答不重复计数，超时补判的未答题计入已答但不计对
-    const timedResults = Object.values(results).filter((r) => r && !r.overtime && !r.timedOutBlank);
+    const timedResults = Object.entries(results).map(([k, v]) => [Number(k), v]).filter(([k, r]) => r && !r.overtime && !r.timedOutBlank && !presetRef.current.has(k)).map(([, r]) => r);
     const stat = { done: Object.keys(answers).filter((k) => answers[k] != null).length, right: Object.values(results).filter((r) => r && r.isCorrect && !r.overtime && !r.timeout).length, timedDone: timedResults.length, timedRight: timedResults.filter((r) => r.isCorrect).length };
     const loadPaper = (list, timer, reviewList) => {
-        const isRev = Array.isArray(reviewList);
-        reviewRef.current = isRev ? reviewDate : '';
-        sessionActiveRef.current = !isRev;
+        const pureRev = reviewList === true || Array.isArray(reviewList);
+        const pset = new Set(!pureRev && reviewList && Array.isArray(reviewList.preset) ? reviewList.preset : []);
+        presetRef.current = pset;
+        setPresetSet(pset);
+        const inReview = pureRev || pset.size > 0;
+        pureReviewRef.current = pureRev;
+        sessionActiveRef.current = true;
         const arr = Array.isArray(list) ? list : [];
         paperRef.current = arr;
         resultsRef.current = {};
@@ -386,7 +395,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     };
     // 计时器（考试中=有卷、未暂停、当前题未判分揭示、不在补判流程）
     React.useEffect(() => {
-        if (!q || paused || draining || timeUp || !limitSec || results[posNo])
+        if (!q || paused || draining || timeUp || !limitSec || results[posNo] || presetRef.current.has(posNo))
             return;
         const t = setInterval(() => {
             setLeftSec((v) => (v <= 1 ? 0 : v - 1));
@@ -668,13 +677,14 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
             module: lv.module || module, mix: mixVal, mixLabel: mixLabelVal,
             flags: Array.from(lv.flags || []),
             timeUp: !!lv.timeUp, done: list.length > 0 && list.every((_, i) => !!res[i + 1]),
+            reviewDate: pureReviewRef.current ? '' : (reviewRef.current || ''), preset: Array.from(presetRef.current || []),
             at: new Date().toISOString(),
         };
     }, [module, initialMix, initialMixLabel]);
     const liveRef = React.useRef({ pos, answers, results, leftSec, limitSec, srs, module, flags, timeUp });
     liveRef.current = { pos, answers, results, leftSec, limitSec, srs, module, flags, timeUp };
     const writeSnap = React.useCallback((forceRemote) => {
-        if (reviewRef.current) return;
+        if (pureReviewRef.current) return;
         if (!sessionActiveRef.current) return;
         const snap = buildSnap();
         if (!snap) return;
@@ -727,6 +737,12 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
         setResults(r);
         resultsRef.current = r;
         setFlags(new Set(snap.flags || []));
+        const pset = new Set(Array.isArray(snap.preset) ? snap.preset.map(Number).filter(Boolean) : []);
+        presetRef.current = pset;
+        setPresetSet(pset);
+        pureReviewRef.current = false;
+        setReviewDate(snap.reviewDate || '');
+        reviewRef.current = snap.reviewDate || '';
         const p0 = Math.max(0, Math.min(list.length - 1, Number(snap.pos) || 0));
         setPos(p0);
         setTimeUp(!!snap.timeUp);
@@ -740,7 +756,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     React.useEffect(() => { writeSnapRef.current = writeSnap; }, [writeSnap]);
     // Persist snapshot on answer/result/position changes and every 5s while paper active
     React.useEffect(() => {
-        if (!paper.length || !sessionActiveRef.current || reviewRef.current) return;
+        if (!paper.length || !sessionActiveRef.current || pureReviewRef.current) return;
         if (flushPendingRef.current) {
             flushPendingRef.current = false;
             writeSnap(true);
@@ -750,14 +766,14 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     }, [paper, answers, results, pos, timeUp, writeSnap]);
     React.useEffect(() => {
         const t = setInterval(() => {
-            if (!paper.length || !sessionActiveRef.current || reviewRef.current) return;
+            if (!paper.length || !sessionActiveRef.current || pureReviewRef.current) return;
             writeSnap(false);
         }, 5000);
         return () => clearInterval(t);
     }, [paper, writeSnap]);
     // Clear saved session snapshot when all questions are graded (paper finished)
     React.useEffect(() => {
-        if (reviewRef.current || !paper.length || !sessionActiveRef.current || reviewRef.current) return;
+        if (pureReviewRef.current || !paper.length || !sessionActiveRef.current || pureReviewRef.current) return;
         const done = paper.every((_, i) => !!(resultsRef.current || {})[i + 1]);
         if (done) {
             sessionActiveRef.current = false;
@@ -769,7 +785,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     const markSessionStart = () => { sessionActiveRef.current = true; setResumeTip(''); };
     const mixBootRef = React.useRef(false);
     React.useEffect(() => {
-        if (reviewDate || mixBootRef.current || !mixSpec.length || !bootReady || restoredRef.current)
+        if ((reviewDate && !restoredRef.current) || mixBootRef.current || !mixSpec.length || !bootReady || restoredRef.current)
             return;
         mixBootRef.current = true;
         drawMix(mixSpec, initialMixLabel);
@@ -782,7 +798,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     // v1.7.1：从专题入口带 initialModule 进来时自动抽题（无需再点模块）
     const bootRef = React.useRef(false);
     React.useEffect(() => {
-        if (reviewDate || mixSpec.length || bootRef.current || !bootReady || restoredRef.current || (!initialModule && !initialSrs) || initialKadian || initialQuestionId || initialCategory)
+        if ((reviewDate && !restoredRef.current) || mixSpec.length || bootRef.current || !bootReady || restoredRef.current || (!initialModule && !initialSrs) || initialKadian || initialQuestionId || initialCategory)
             return;
         bootRef.current = true;
         const bootMod = initialModule || '全部模块';
@@ -903,6 +919,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
                 try { const raw = kvGet(SNAP_KEY); if (raw) localSnap = JSON.parse(raw); } catch { }
                 const fits = (s) => {
                     if (!s || !Array.isArray(s.ids) || !s.ids.length || s.done) return false;
+                    if (!initialReviewDate && !initialMix && !initialModule && !initialCategory && !initialKadian && s.reviewDate) return true;
                     if (initialModule && s.module !== initialModule && !(initialModule === '混合卷' && s.mix)) return false;
                     if (mixSpec.length && s.mix && s.mix !== initialMix) return false;
                     if (mixSpec.length && !s.mix) return false;
@@ -922,40 +939,155 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
         })();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-    const loadReviewDate = async (dateStr) => {
+    // Fetch extra fresh questions to top up a review day to its planned size (no overlap with done/new ids)
+    const drawTopUpQuestions = async (count, excludeIds, mixStr, doneList) => {
+        if (count <= 0) return [];
+        const seen = new Set((excludeIds || []).map((x) => String(x)));
+        (doneList || []).forEach((it) => seen.add(String(it.id)));
+        const gotAll = [];
+        const addList = (arr, fallbackModule) => {
+            for (const q of arr || []) {
+                const k = String(q.id || q.canonicalId || q.qid || q.stem);
+                if (seen.has(k)) continue;
+                seen.add(k);
+                gotAll.push(Object.assign({}, q, { module: q.module || fallbackModule || q.module, fromWrongBook: false }));
+                if (gotAll.length >= count) return true;
+            }
+            return gotAll.length >= count;
+        };
+        const spec = kgParseMix(mixStr);
+        // Allocate needed top-up proportionally to mix weights (or evenly across KG_FIXED_ORDER when no mix)
+        const alloc = [];
+        if (spec.length) {
+            const tot = spec.reduce((a, x) => a + x.count, 0) || 1;
+            let assigned = 0;
+            spec.forEach((x, i) => {
+                const n = i === spec.length - 1 ? (count - assigned) : Math.floor(count * x.count / tot + 1e-6);
+                assigned += n;
+                if (n > 0) alloc.push({ module: x.module, count: n });
+            });
+        } else {
+            alloc.push({ module: '', count });
+        }
+        for (const a of alloc) {
+            const curForMod = gotAll.filter((q) => (a.module ? q.module === a.module : true)).length;
+            let need = a.module ? Math.max(0, a.count - curForMod) : (count - gotAll.length);
+            for (let round = 0; round < 6 && need > 0 && gotAll.length < count; round++) {
+                const reqN = Math.min(50, Math.max(need + 5, 15));
+                let list = [];
+                try {
+                    const modQ = a.module ? ('&module=' + encodeURIComponent(a.module)) : '';
+                    // doneDays=0 here because we already exclude doneIds explicitly and want to top up exactly to target
+                    const r = await api('/pool/questions?count=' + reqN + modQ + '&doneDays=0');
+                    list = (r && r.questions) || [];
+                } catch { list = []; }
+                if (!list.length) break;
+                const before = gotAll.length;
+                addList(list, a.module);
+                need = a.module ? (count - gotAll.length) : (count - gotAll.length);
+                if (gotAll.length - before === 0 && round >= 1) break;
+            }
+        }
+        return gotAll.slice(0, count);
+    };
+    const loadReviewDate = async (dateStr, opt) => {
         setDrawBusy(true);
         setEmptyMsg('');
         setFallbackNotice('');
         try {
             const r = await api('/pool/done-by-date?date=' + encodeURIComponent(dateStr));
             const list = (r && Array.isArray(r.questions)) ? r.questions : [];
-            if (!list.length) {
+            const records = (r && Array.isArray(r.records)) ? r.records : [];
+            const optObj = (opt && typeof opt === 'object') ? opt : { target: Number(opt) || 0, mix: (typeof opt === 'number' ? '' : (opt && opt.mix) || '') };
+            let target = Math.max(0, Math.round(Number(optObj.target != null ? optObj.target : initialReviewTarget) || 0));
+            let mixStr = optObj.mix || initialReviewMix || '';
+            if (!target) {
+                // Fallback: fetch plan daily budget for that date's cycle rhythm
+                try {
+                    const cp = await api('/plan/cycle');
+                    const days = (cp && cp.plan && Array.isArray(cp.plan.weekDays)) ? cp.plan.weekDays : [];
+                    const wd = days.find((d) => d.date === dateStr);
+                    if (wd && Number(wd.warmBudget) > 0) {
+                        target = Number(wd.warmBudget);
+                        mixStr = mixStr || wd.warmMix || '';
+                    } else if (wd && wd.go === 'essay') {
+                        target = 0;
+                    } else {
+                        target = Math.max(list.length, Math.round(Number(cp && cp.spec && cp.spec.dailyBudget) || 50));
+                    }
+                } catch { target = list.length; }
+            }
+            if (list.length && (target <= list.length)) {
+                // Plan target is already met (or smaller): show full review of all done questions in read-only mode
+                pureReviewRef.current = true;
+                setPresetSet(new Set());
+                presetRef.current = new Set();
+                const a = {};
+                const rs = {};
+                list.forEach((it, i) => {
+                    const rec = records[i] || {};
+                    a[i + 1] = String(rec.userAnswer || '');
+                    rs[i + 1] = { isCorrect: !!rec.isCorrect, correctAnswer: String(rec.correctAnswer || it.correctAnswer || ''), analysis: it.analysis || '', review: true, myAnswer: String(rec.userAnswer || '') };
+                });
+                loadPaper(list, { limitSec: 0, leftSec: 0 }, true);
+                setReviewDate(dateStr);
+                reviewRef.current = dateStr;
+                setModule('历史回看 ' + dateStr);
+                setAnswers(a);
+                setResults(rs);
+                resultsRef.current = rs;
+                setResumeTip('');
+                sessionActiveRef.current = false;
+                return;
+            }
+            if (!list.length && !target) {
                 setReviewDate('');
                 reviewRef.current = '';
+                pureReviewRef.current = false;
                 setEmptyMsg(dateStr + ' 暂无做题记录，已为你抽一套新题');
                 setModule('全部模块');
                 loadPaper([]);
                 draw('全部模块', true);
                 return;
             }
+            // Target-sized paper: preset done questions (read-only, original answers) + fresh top-up questions
+            const presetCount = Math.min(list.length, target);
+            const presetQs = list.slice(0, presetCount);
+            const excludeIds = list.map((it) => String(it.id));
+            const topCount = Math.max(0, target - presetCount);
+            const extra = topCount > 0 ? await drawTopUpQuestions(topCount, excludeIds, mixStr, presetQs) : [];
+            const merged = presetQs.concat(extra);
             const a = {};
             const rs = {};
-            list.forEach((it, i) => {
-                const rec = ((r.records || [])[i]) || {};
+            const presetPos = [];
+            presetQs.forEach((it, i) => {
+                const no = i + 1;
+                const rec = records[i] || {};
                 const ua = String(rec.userAnswer || '');
-                a[i + 1] = ua;
-                rs[i + 1] = { isCorrect: !!rec.isCorrect, correctAnswer: String(rec.correctAnswer || it.correctAnswer || ''), analysis: it.analysis || '', review: true };
+                presetPos.push(no);
+                a[no] = ua;
+                rs[no] = { isCorrect: !!rec.isCorrect, correctAnswer: String(rec.correctAnswer || it.correctAnswer || ''), analysis: it.analysis || '', review: true, preset: true, myAnswer: ua };
             });
-            setModule('历史回看 ' + dateStr);
-            loadPaper(list, { limitSec: 0, leftSec: 0 }, true);
+            const lim = extra.length ? kgPaperLimitSec(extra.length, 'random') : 0;
+            loadPaper(merged, { limitSec: lim, leftSec: lim }, { preset: presetPos });
+            pureReviewRef.current = extra.length === 0;
             setReviewDate(dateStr);
             reviewRef.current = dateStr;
+            setModule('计划练习 ' + dateStr);
+            setMixActive(!!extra.length);
+            restoredMixRef.current = mixStr || null;
+            restoredMixLabelRef.current = dateStr + ' 计划练习';
+            setPaperTotal(target);
+            setLimitSec(lim);
+            setLeftSec(lim);
             setAnswers(a);
             setResults(rs);
             resultsRef.current = rs;
-            setModule('历史回看 ' + dateStr);
+            setPos(presetQs.length < merged.length ? presetQs.length : 0);
+            restoredRef.current = true;
+            sessionActiveRef.current = true;
             setResumeTip('');
-            sessionActiveRef.current = false;
+            setFallbackNotice('已按当天计划生成 ' + target + ' 题：前 ' + presetCount + ' 题为当天已做过的原题（保留答案与解析、锁定不可改），后 ' + extra.length + ' 题为补齐的新题（正常限时计分）。');
         } catch (e) {
             setEmptyMsg('读取当天题目失败：' + String(e && e.message || e));
         } finally {
@@ -966,6 +1098,10 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     const startFreshPractice = () => {
         setReviewDate('');
         reviewRef.current = '';
+        pureReviewRef.current = false;
+        setPresetSet(new Set());
+        presetRef.current = new Set();
+        restoredRef.current = false;
         setModule('');
         setMixActive(false);
         setEmptyMsg('');
@@ -973,7 +1109,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
         draw('全部模块', srs);
     };
     const submit = async () => {
-        if (!q || (!sel && !timeUp) || busy || draining)
+        if (!q || isPresetCurrent || (!sel && !timeUp) || busy || draining)
             return;
         if (timeUpRef.current && !sel && result && !result.timedOutBlank)
             return;
@@ -1007,6 +1143,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     // 重答本题：清掉本题的判分/答案，回到可作答态（不重复计数）
     const redoCurrent = () => {
         const no = posNo;
+        if (presetRef.current.has(no)) return;
         setAnswers((m) => { const n = { ...m }; delete n[no]; return n; });
         setResults((m) => { const n = { ...m }; delete n[no]; return n; });
         const rn = { ...resultsRef.current }; delete rn[no]; resultsRef.current = rn;
@@ -1101,17 +1238,18 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
     // 与选项同属题目卡内部，不再把「提交判分」「下一题」散落在卡片外面的页面底部。
     const isTimedOutBlank = !!(result && result.timedOutBlank && !retryPos[posNo]);
     const retryingOvertime = !!(timeUp && retryPos[posNo] && !result?.isOvertimePractice);
-    const answerActions = reviewDate
-        ? React.createElement("div", { style: { marginTop: 12, paddingTop: 12, borderTop: '1px dashed rgba(148,163,184,.35)' } },
+    const isPresetCurrent = presetSet.has(posNo);
+    const answerActions = isPresetCurrent
+        ? React.createElement("div", { "data-kg-preset-card": "1", style: { marginTop: 12, paddingTop: 12, borderTop: '1px dashed rgba(148,163,184,.35)' } },
             React.createElement("div", { style: { display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10, fontSize: 12.5 } },
-                answered ? React.createElement("span", { style: { fontWeight: 700, color: result.isCorrect ? '#10b981' : '#ef4444' } }, result.isCorrect ? '✅ 当天答对' : '❌ 当天答错') : React.createElement("span", { style: { fontWeight: 700, color: '#64748b' } }, '当天未提交答案'),
+                answered ? React.createElement("span", { style: { fontWeight: 700, color: result.isCorrect ? '#10b981' : '#ef4444' } }, result.isCorrect ? '✅ 当天已做过 · 答对' : '❌ 当天已做过 · 答错') : React.createElement("span", { style: { fontWeight: 700, color: '#64748b' } }, '当天未提交答案'),
                 React.createElement("span", { style: { color: result && result.isCorrect ? '#10b981' : (sel ? '#ef4444' : '#64748b'), fontWeight: 700 } }, '当天作答 ' + (sel ? String(sel).split('').join('、') : '未作答')),
                 React.createElement("span", { style: { color: '#10b981', fontWeight: 700 } }, '正确答案 ' + String((result && result.correctAnswer) || q.correctAnswer || q.answer || ''))),
             React.createElement("div", { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
                 React.createElement("button", { style: KV_BTN, disabled: pos <= 0, onClick: () => jumpTo(pos - 1) }, '← 上一题'),
                 pos < paper.length - 1
                     ? React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 18px' }, onClick: () => jumpTo(pos + 1) }, '下一题 →')
-                    : React.createElement("span", { style: { fontSize: 12, color: '#059669', fontWeight: 700 } }, '已是当天最后一题'),
+                    : (() => { const firstOpen = paper.findIndex((_, i) => !results[i + 1] || presetSet.has(i + 1)); const nextNew = paper.findIndex((it, i) => i !== pos && !presetSet.has(i + 1) && !results[i + 1]); return nextNew >= 0 ? React.createElement("button", { style: { ...KV_BTN, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0, padding: '8px 18px' }, "data-kg-go-next-new": "1", onClick: () => jumpTo(nextNew) }, '去答待完成的新题 →') : React.createElement("span", { style: { fontSize: 12, color: '#059669', fontWeight: 700 } }, allDone ? '当天计划已全部完成 🎉' : ''); })(),
                 React.createElement("button", { style: KV_BTN, onClick: startFreshPractice }, '🎲 再练一套新题')))
         : retryingOvertime
         ? React.createElement("div", { style: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 12, flexWrap: 'wrap' } },
@@ -1158,22 +1296,22 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
                 allDone && !timeUp ? React.createElement("div", { style: { marginTop: 10, padding: '8px 12px', background: 'rgba(16,185,129,.1)', borderRadius: 8, fontSize: 12, color: '#059669' } }, '🎉 本卷（' + paperTotal + ' 题）已全部做完' + (stat.done > stat.right ? '，错题已入错题本' : '')) : null));
     // kg-UI-09：题目区不再被 780px 限宽压窄（用户报「显示面积太窄」）
     return (React.createElement("div", { style: { maxWidth: 1180 } },
-            reviewDate ? React.createElement("div", { "data-kg-review-banner": "1", style: { margin: "0 0 10px", padding: "10px 14px", borderRadius: 10, background: "rgba(99,102,241,.08)", border: "1px solid rgba(99,102,241,.22)", color: "#4338ca", fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 } },
-            React.createElement("span", null, '📖 正在回看 ' + reviewDate + ' 做过的 ' + paper.length + ' 道题（答案与解析已展开，不会重复计入进度）'),
+            reviewDate ? React.createElement("div", { "data-kg-review-banner": (pureReviewRef.current ? '1' : 'plan'), "data-kg-review-mode": (pureReviewRef.current ? 'readonly' : 'plan'), style: { margin: "0 0 10px", padding: "10px 14px", borderRadius: 10, background: "rgba(99,102,241,.08)", border: "1px solid rgba(99,102,241,.22)", color: "#4338ca", fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 } },
+            React.createElement("span", null, pureReviewRef.current ? ('📖 正在回看 ' + reviewDate + ' 做过的 ' + paper.length + ' 道题（答案与解析已展开，不会重复计入进度）') : ('📋 ' + reviewDate + ' 计划整卷 ' + paper.length + ' 题：已做原题已预填 ' + presetSet.size + ' 题，剩余新题正常作答计分（已完成 ' + Object.keys(results).length + '/' + paper.length + '）')),
             React.createElement("button", { style: KV_BTN, onClick: startFreshPractice }, '🎲 再练一套新题')) : null,
         resumeTip && !reviewDate ? React.createElement("div", { "data-kg-resume-tip": "1", style: { margin: "0 0 10px", padding: "8px 12px", borderRadius: 10, background: "#ecfdf5", color: "#047857", fontSize: 12.5, fontWeight: 600, display: "flex", justifyContent: "space-between", alignItems: "center" } },
                 React.createElement("span", null, "✅ 已恢复上次练习进度：共 " + paper.length + " 题，已答 " + Object.keys(answers || {}).filter((k) => answers[k] != null).length + " 题"),
                 React.createElement("button", { style: { border: 0, background: "transparent", cursor: "pointer", color: "#047857" }, onClick: () => setResumeTip("") }, "×")) : null,
         React.createElement("div", { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12, flexWrap: 'wrap' } },
-            React.createElement("button", { style: KV_BTN, onClick: () => { setMixActive(false); setModule(''); } }, '← 模块'),
+            React.createElement("button", { style: KV_BTN, onClick: () => { if (reviewRef.current) { setReviewDate(''); reviewRef.current = ''; pureReviewRef.current = false; setPresetSet(new Set()); presetRef.current = new Set(); sessionActiveRef.current = false; } setMixActive(false); setModule(''); } }, '← 模块'),
             React.createElement("span", { style: KV_TAG }, q.module || module),
             q.type ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(139,92,246,.12)', color: '#8b5cf6' } }, (kgIsMultiType(q.type) ? '☑️ ' : '🔘 ') + kgTypeLabel(q.type)) : null,
             qIsMulti ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(245,158,11,.14)', color: '#b45309' } }, '多选题 · 可多选 · 需选全') : null,
             q.fromWrongBook ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(239,68,68,.12)', color: '#ef4444' } }, '📕 错题回炉·箱' + q.box) : null,
             activeKadian ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(99,102,241,.14)', color: '#4f46e5' } }, '🎯 考点：' + activeKadian) : null,
-            reviewDate ? React.createElement("span", { "data-kg-review-badge": reviewDate, style: { ...KV_TAG, background: 'rgba(245,158,11,.16)', color: '#b45309', fontWeight: 700 } }, '📅 ' + reviewDate + ' 原题回看 · 不计时') : null,
+            reviewDate ? React.createElement("span", { "data-kg-review-badge": reviewDate, style: { ...KV_TAG, background: 'rgba(245,158,11,.16)', color: '#b45309', fontWeight: 700 } }, pureReviewRef.current ? ('📅 ' + reviewDate + ' 原题回看 · 不计时') : ('📋 ' + reviewDate + ' 计划 ' + paper.length + ' 题 · 已预填 ' + presetSet.size)) : null,
             (mixActive && mixSpec.length && !reviewDate) ? React.createElement("span", { style: { ...KV_TAG, background: 'rgba(16,185,129,.14)', color: '#047857' } }, '🔥 ' + (initialMixLabel || '混合卷') + ' ' + mixSpec.map((x) => x.module.slice(0, 2) + x.count).join('/') + '（题库抽题）') : null,
-            React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-muted)' } }, '本次限时 ' + stat.timedDone + ' 题 · 对 ' + stat.timedRight),
+            React.createElement("span", { style: { marginLeft: 'auto', fontSize: 11.5, color: 'var(--text-muted)' } }, reviewDate && !pureReviewRef.current ? ('已答 ' + Object.keys(results).length + '/' + paper.length + ' 题') : ('本次限时 ' + stat.timedDone + ' 题 · 对 ' + stat.timedRight)),
             React.createElement("span", { style: { fontSize: 11.5, color: 'var(--text-faint)' } }, '第 ' + posNo + '/' + (paperTotal || paper.length) + ' 题')),
         fallbackNotice ? React.createElement("div", { style: { fontSize: 11.5, color: '#b45309', background: 'rgba(245,158,11,.08)', border: '1px solid rgba(245,158,11,.25)', borderRadius: 9, padding: '6px 10px', marginBottom: 8 } }, 'ℹ ' + fallbackNotice) : null,
         React.createElement("div", { style: { position: 'relative' } },
@@ -1192,7 +1330,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
                 current: pos, onJump: (i) => jumpTo(i),
                 // 答题卡数据源：answers 按位置号记录已提交答案（含超时未答的空串），flags 记录标记
                 answers: answers, flags: flags, onToggleFlag: (no) => setFlags((prev) => { const n = new Set(prev); if (n.has(no)) n.delete(no); else n.add(no); return n; }),
-                paperMeta: { subject: q.module || module }, selected: (retryingOvertime ? (drafts[posNo] || '') : sel), right: (result && !retryingOvertime) ? (result.correctAnswer || result.answer || q.correctAnswer) : undefined, revealed: reviewDate ? true : (retryingOvertime ? false : !!result), disabled: reviewDate ? true : (retryingOvertime ? false : (!!result || paused)),
+                paperMeta: { subject: q.module || module }, selected: (retryingOvertime ? (drafts[posNo] || '') : sel), right: (result && !retryingOvertime) ? (result.correctAnswer || result.answer || q.correctAnswer) : undefined, revealed: (reviewDate || isPresetCurrent) ? true : (retryingOvertime ? false : !!result), disabled: (reviewDate || isPresetCurrent) ? true : (retryingOvertime ? false : (!!result || paused)),
                 onSelect: (L) => { if (retryingOvertime || (!result && !paused))
                     setDrafts((prev) => ({ ...prev, [posNo]: qIsMulti ? kgToggleLetters(prev[posNo] || '', L) : L })); },
                 afterOptions: answerActions }) }),
@@ -1215,7 +1353,7 @@ export function NativePracticeView({ api, onGoWrongbook, initialModule = '', ini
             React.createElement("span", null, '⏰ 限时成绩：答对 ' + stat.timedRight + ' / ' + stat.timedDone + ' 题 · 超时未答的题已计入错题本'),
             Object.values(results).some((r) => r && r.timedOutBlank) ? React.createElement("button", { style: KV_BTN, onClick: () => { const idx = paper.findIndex((_, i) => results[i + 1] && results[i + 1].timedOutBlank); if (idx >= 0) { jumpTo(idx); startRetryOvertimeAt(idx + 1); } } }, '✏️ 练手超时未做题') : null) : null,
         // Fixed bottom timer bar: stays visible regardless of scroll position
-        !reviewDate ? React.createElement("div", { "data-kg-timer-bar": "sticky", style: { position: 'sticky', left: 0, width: '100%', boxSizing: 'border-box', marginTop: 12, bottom: 8, zIndex: 9980, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '9px 16px', background: 'var(--surface-card,#fff)', border: '1px solid rgba(99,102,241,.25)', borderRadius: 12, boxShadow: '0 4px 18px rgba(15,23,42,.12)' } },
+        (limitSec > 0 && !(pureReviewRef.current)) ? React.createElement("div", { "data-kg-timer-bar": "sticky", style: { position: 'sticky', left: 0, width: '100%', boxSizing: 'border-box', marginTop: 12, bottom: 8, zIndex: 9980, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '9px 16px', background: 'var(--surface-card,#fff)', border: '1px solid rgba(99,102,241,.25)', borderRadius: 12, boxShadow: '0 4px 18px rgba(15,23,42,.12)' } },
             React.createElement("span", { style: { fontFamily: 'monospace', fontSize: 14, fontWeight: 800, color: timeUp ? '#b45309' : leftSec <= 60 ? '#ef4444' : 'var(--text-primary,#0f172a)' } }, timeUp ? '⏰ 限时已结束' : '⏱ ' + kgFormatClock(leftSec) + ' / ' + kgFormatClock(limitSec)),
             !allDone && !timeUp ? React.createElement("button", { style: KV_BTN, disabled: draining, onClick: () => setPaused((p) => !p) }, paused ? '▶ 继续' : '⏸ 暂停') : null,
             React.createElement("span", { style: { fontSize: 11, color: 'var(--text-faint)' } }, timeUp ? '限时成绩已锁定（对 ' + stat.timedRight + '/' + stat.timedDone + '）· 超时未答已入错题本' : '限时 ' + Math.round(limitSec / 60) + ' 分钟（' + (srs ? 'SRS 卷 60s/题' : '55s/题') + '）· 超时未答判错入错题本'),

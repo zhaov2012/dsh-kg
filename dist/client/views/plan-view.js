@@ -248,8 +248,22 @@ export function NativePlanView({ api, onGo }) {
     const selSched = sel ? (schedByDay.get(Number(sel.day)) || null) : null;
     const goPractice = (module) => { if (onGo && module)
         onGo('practice', { module }); };
-    const goReviewDate = (dateStr) => { if (onGo && dateStr)
-        onGo('practice', { reviewDate: dateStr }); };
+    const goReviewDate = (dateStr, target, mix) => {
+        if (!onGo || !dateStr) return;
+        const params = { reviewDate: dateStr };
+        const t = Number(target) || 0;
+        if (t > 0) params.reviewTarget = String(Math.round(t));
+        if (mix) params.reviewMix = String(mix);
+        onGo('practice', params);
+    };
+    const dayPlanTarget = (dateStr) => {
+        const wd = ((cycle && cycle.plan && cycle.plan.weekDays) || []).find((d) => d.date === dateStr);
+        if (wd) {
+            if (Number(wd.warmBudget) > 0) return { target: Number(wd.warmBudget), mix: wd.warmMix || '' };
+            if (wd.go === 'essay' || wd.essayOnly) { const dn = (doneDates && doneDates[dateStr]) || 0; return { target: dn, mix: '' }; }
+        }
+        return { target: cycleDailyBudget, mix: kgWarmupMix(cycleDailyBudget) };
+    };
     // 周期节奏跳转：practice 走模块刷题；exam=整卷答题模式；essay=申论
     // v1.0.6：essay 带 auto='1' —— 申论改为「自动挑一道没写过的题直入作答」
     // （用户诉求「申论也自动选题」；用户不必再自己在申论列表里挑题）。
@@ -421,7 +435,7 @@ export function NativePlanView({ api, onGo }) {
                         ? (d.go === 'practice'
                             ? (doneDates && doneDates[d.date] > 0
                                 ? React.createElement("div", { style: { marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' } },
-                                    React.createElement("button", { className: "kg-navbtn", "data-kg-review-day": d.date, style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#d97706)', color: '#fff', border: 0 }, onClick: () => goReviewDate(d.date), title: '这一天已经做过 ' + doneDates[d.date] + ' 道题：直接查看原题与解析，不重新抽题' }, '📖 查看当天做过的题（' + doneDates[d.date] + '） ›'),
+                                    (() => { const pt = dayPlanTarget(d.date); return React.createElement("button", { className: "kg-navbtn", "data-kg-review-day": d.date, style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#d97706)', color: '#fff', border: 0 }, onClick: () => goReviewDate(d.date, pt.target, pt.mix), title: '计划题量 ' + pt.target + ' 题：当天已做过的 ' + doneDates[d.date] + ' 题保留原答案与解析，差额补齐新题继续作答' }, (pt.target > 0 ? ('📋 继续完成 ' + pt.target + ' 题计划 ›') : ('📖 查看当天做过的 ' + doneDates[d.date] + ' 题 ›'))); })(),
                                     React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goCycle(d, 'warmup'), title: '重新抽一套新题（不覆盖当天记录）' }, '🎲 再练一套新题 ' + (d.warmBudget != null ? d.warmBudget : cycleDailyBudget) + ' 题 ›'))
                                 : React.createElement("div", { style: { marginTop: 6, display: 'flex', flexDirection: 'column', gap: 5, alignItems: 'flex-start' } },
                                 React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '3px 9px', fontWeight: 700, background: 'linear-gradient(135deg,#6366f1,#8b5cf6)', color: '#fff', border: 0 }, 'data-kg-warmup-btn': String(d.warmBudget != null ? d.warmBudget : cycleDailyBudget), onClick: () => goCycle(d, 'warmup'), title: '全模块保温 ' + (d.warmBudget != null ? d.warmBudget : cycleDailyBudget) + ' 题：' + (d.warmSummary || warmupSummary) + '（题库抽题，按固定顺序 政治→常识→资料→判断→言语→数量）' }, '🔥 全模块保温 ' + (d.warmBudget != null ? d.warmBudget : cycleDailyBudget) + ' 题 ›'),
@@ -569,8 +583,9 @@ export function NativePlanView({ api, onGo }) {
                                 onGo ? React.createElement("button", { className: "kg-navbtn", style: { fontSize: 10.5, padding: '2px 8px' }, onClick: () => goPractice(f.module) }, '去练 ›') : null)))))
                         : null,
                     (() => { const sd = (selSched && selSched.cycle && selSched.cycle.date) || (sel.cycle && sel.cycle.date) || ''; const n = sd && doneDates ? (doneDates[sd] || 0) : 0; return n > 0 ? React.createElement("div", { style: { marginTop: 12, padding: '10px 12px', borderRadius: 10, background: 'rgba(245,158,11,.10)', border: '1px solid rgba(245,158,11,.3)', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-                        React.createElement("span", { style: { fontSize: 12, color: '#92400e', fontWeight: 600, flex: 1 } }, '📅 ' + sd + ' 已做过 ' + n + ' 道题，点这里直接回看原题与解析（不重新抽题、不计时）'),
-                        React.createElement("button", { className: "kg-navbtn", "data-kg-review-detail": sd, style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#d97706)', color: '#fff', border: 0 }, onClick: () => goReviewDate(sd) }, '📖 查看当天做过的 ' + n + ' 题 ›')) : null; })(),
+                        (() => { const pt = dayPlanTarget(sd); return React.createElement(React.Fragment, null,
+                            React.createElement("span", { style: { fontSize: 12, color: '#92400e', fontWeight: 600, flex: 1 } }, pt.target > 0 ? ('📅 ' + sd + ' 计划 ' + pt.target + ' 题（已做过 ' + n + ' 题）：点这里按 ' + pt.target + ' 题整卷打开，已做题保留原答案、补新题继续做') : ('📅 ' + sd + ' 已做过 ' + n + ' 道题，点这里回看原题与解析')),
+                            React.createElement("button", { className: "kg-navbtn", "data-kg-review-detail": sd, style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#d97706)', color: '#fff', border: 0 }, onClick: () => goReviewDate(sd, pt.target, pt.mix) }, pt.target > 0 ? ('📋 打开 ' + pt.target + ' 题计划 ›') : ('📖 查看 ' + n + ' 题 ›'))); })()) : null; })(),
                     React.createElement("div", { style: { display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap', alignItems: 'center' } },
                         selSched && selSched.essayDay
                             ? React.createElement("button", { className: "kg-navbtn", "data-kg-sel-essay-btn": '1', style: { padding: '6px 14px', fontWeight: 700, background: 'linear-gradient(135deg,#8b5cf6,#6366f1)', color: '#fff', border: 0 }, onClick: () => goCycle({ go: 'essay', essayType: (selSched.cycle && selSched.cycle.essayType) || '' }) }, '✍️ 申论日 · 写申论 ›')
@@ -636,7 +651,7 @@ export function NativePlanView({ api, onGo }) {
                 s && s.cycle && s.cycle.date
                     ? React.createElement("div", { style: { fontSize: 10.5, color: 'var(--text-faint)', marginBottom: 4 } }, s.cycle.date + ' ' + (s.cycle.weekday || '') + (s.cycle.theme ? ' · ' + s.cycle.theme : ''))
                     : null,
-                (() => { const cd = s && s.cycle && s.cycle.date; const n = cd && doneDates ? (doneDates[cd] || 0) : 0; return n > 0 ? React.createElement("button", { className: "kg-navbtn", "data-kg-review-day": cd, style: { fontSize: 10.5, padding: '3px 8px', marginBottom: 6, fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#d97706)', color: '#fff', border: 0 }, onClick: (e) => { e.stopPropagation(); goReviewDate(cd); }, onKeyDown: (e) => e.stopPropagation(), title: cd + ' 已做过 ' + n + ' 道题，点击直接回看原题与解析' }, '📖 已做 ' + n + ' 题 · 看原题 ›') : null; })(),
+                (() => { const cd = s && s.cycle && s.cycle.date; const n = cd && doneDates ? (doneDates[cd] || 0) : 0; if (!n) return null; const pt = dayPlanTarget(cd); return React.createElement("button", { className: "kg-navbtn", "data-kg-review-day": cd, style: { fontSize: 10.5, padding: '3px 8px', marginBottom: 6, fontWeight: 700, background: 'linear-gradient(135deg,#f59e0b,#d97706)', color: '#fff', border: 0 }, onClick: (e) => { e.stopPropagation(); goReviewDate(cd, pt.target, pt.mix); }, onKeyDown: (e) => e.stopPropagation(), title: cd + ' 计划 ' + pt.target + ' 题，已做 ' + n + ' 题，点击按计划整卷打开' }, pt.target > 0 ? ('📋 计划 ' + pt.target + ' 题（已做 ' + n + '） ›') : ('📖 已做 ' + n + ' 题 · 看原题 ›')); })(),
                 (s && s.essayDay ? ['只做申论（行测 0 题，周末行测量已摊到工作日）'] : (d.tasks || []).slice(0, 3)).map((t, ti) => (React.createElement("div", { key: ti, style: { fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: 2 } }, '· ' + t))),
                 s && Array.isArray(s.focus) && s.focus.length ? (React.createElement("div", { style: { marginTop: 8, paddingTop: 8, borderTop: '1px dashed rgba(148,163,184,.25)' } },
                     s.focus.slice(0, 3).map((f, fi) => (React.createElement("div", { key: fi, style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 } },

@@ -820,13 +820,15 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
             if (params.get('summary') === '1') {
                 try {
                     const since = new Date(Date.now() - 180 * 86400000).toISOString();
-                    const rows = db.prepare("SELECT canonical_id, at FROM study_event WHERE ws=? AND at>=? AND canonical_id IS NOT NULL AND canonical_id<>'' ORDER BY at ASC").all(wsKey, since);
+                    const rows = db.prepare("SELECT canonical_id, qid, at FROM study_event WHERE ws=? AND at>=? AND ((canonical_id IS NOT NULL AND canonical_id<>'') OR (qid IS NOT NULL AND qid<>'')) ORDER BY at ASC").all(wsKey, since);
                     const seen = new Set();
                     const dates = {};
                     for (const r of rows) {
+                        const cid = String(r.canonical_id || '').trim() || (String(r.qid || '').trim() ? 'q:' + String(r.qid).trim() : '');
+                        if (!cid) continue;
                         const day = localDayOf(r.at);
                         if (!day) continue;
-                        const k = day + '|' + r.canonical_id;
+                        const k = day + '|' + cid;
                         if (seen.has(k)) continue;
                         seen.add(k);
                         dates[day] = (dates[day] || 0) + 1;
@@ -844,14 +846,15 @@ export function makePoolApi({ repoRoot, dataDir, store, onDataChanged }) {
             const endIso = new Date(yy, mm - 1, dd + 1, 0, 0, 0, 0).toISOString();
             let rows = [];
             try {
-                rows = db.prepare("SELECT canonical_id, user_answer, correct_answer, is_correct, at FROM study_event WHERE ws=? AND at>=? AND at<? AND canonical_id IS NOT NULL AND canonical_id<>'' ORDER BY at ASC").all(wsKey, startIso, endIso);
+                rows = db.prepare("SELECT canonical_id, qid, user_answer, correct_answer, is_correct, at FROM study_event WHERE ws=? AND at>=? AND at<? AND ((canonical_id IS NOT NULL AND canonical_id<>'') OR (qid IS NOT NULL AND qid<>'')) ORDER BY at ASC").all(wsKey, startIso, endIso);
             } catch (e) {
                 return { date: dateStr, count: 0, questions: [], records: [], error: String(e && e.message || e) };
             }
             const order = [];
             const recMap = new Map();
             for (const r of rows) {
-                const id = String(r.canonical_id);
+                const id = String(r.canonical_id || '').trim() || (String(r.qid || '').trim() ? 'q:' + String(r.qid).trim() : '');
+                if (!id) continue;
                 if (!recMap.has(id)) order.push(id);
                 recMap.set(id, { id, userAnswer: String(r.user_answer || ''), correctAnswer: String(r.correct_answer || ''), isCorrect: !!r.is_correct, at: r.at });
             }
